@@ -34,8 +34,8 @@
 //
 // ============================================================================
 
-#define VERSION   "1.00F"          // firmware version
-#define TIMESTAMP "11301151"       // firmware timestamp
+#define VERSION   "1.00G"          // firmware version
+#define TIMESTAMP "12051031"       // firmware timestamp
 #define EEPROM_VERSION   2         // track eeprom layout changes
 
 // pin definitions
@@ -839,6 +839,8 @@ uint8_t mode_nr[] = {SSB_NR, CW_NR};  // noise reduction for SSB, CW
 #define N_FILT 7
 
 const char *offon_label[2] = {"OFF", "ON"};
+const char *cwdec_label[3] = {"OFF", "NORMAL", "WEAK CW"};
+
 const char *filt_label[N_FILT + 1] = {"FULL", "3000", "2400", "1800",
                                       "500",  "200",  "100",  "50"};
 
@@ -1130,7 +1132,6 @@ uint8_t picker_sel  = 0;   // current slot within the submenu
 enum action_t { UPDATE, UPDATE_MENU, NEXT_MENU, LOAD, SAVE, SKIP, NEXT_CH };
 volatile int8_t menu = 0; // current parameter id selected in menu
 volatile uint8_t cwdec = 1;
-static int32_t avg = 256;
 static uint8_t sym;
 static uint32_t amp32 = 0;
 volatile uint32_t _amp32 = 0;
@@ -1246,22 +1247,33 @@ void smart_cq_check() {
 
 // CW decoder
 inline void cw_decode() {
-  int32_t in = _amp32;
+  static int32_t avg_noise = 256;
+  int32_t amp32 = _amp32;
+  int8_t  nbtime;
+  int32_t threshold;
   // noise tracking when quiet
-  if (!filteredstate) avg += (in - avg) / 256;
-  realstate = (in > (avg + (avg >> 2)));
+  if (!filteredstate) avg_noise += (amp32 - avg_noise) / 256;
+  if (cwdec == 1) threshold = avg_noise + (avg_noise >> 2);
+  // use lower threshold so weak elements can be recognized
+  else threshold = avg_noise + (avg_noise >> 3);
+  realstate = (amp32 > threshold);
   if (realstate != realstatebefore) {
     laststarttime = millis();
   }
   // noise blanker
-  #define NBTIME  25
-  if ((millis() - laststarttime) >= NBTIME) {
+  if (cwdec == 1) nbtime = 25;
+  // use shorter nbtime so weak elements are not clipped
+  else nbtime = 18;
+  if ((millis() - laststarttime) >= nbtime) {
     if (realstate != filteredstate) {
       filteredstate = realstate;
     }
   } else {
-    avg += avg / 256;
+    // prevent noise floor from collapsing
+    avg_noise += avg_noise / 256;
   }
+  // soft noise floor
+  if (avg_noise < 100) avg_noise = 100;
   dec2();
   realstatebefore = realstate;
 }
@@ -2289,10 +2301,11 @@ void start_rx() {
   _init = 1;
   func_ptr = sdr_rx_00; // enable RX DSP/SDR
   adc_start(2, true, F_ADC_CONV * 4);
-  admux[2] = ADMUX; // Note that conversion-rate for TX is factors more
-  adc_start(0, !(att == 1), F_ADC_CONV);
+  admux[2] = ADMUX;
+  bool use_1v1_ref = !(att & 0x01);
+  adc_start(0, use_1v1_ref, F_ADC_CONV);
   admux[0] = ADMUX;
-  adc_start(1, !(att == 1), F_ADC_CONV);
+  adc_start(1, use_1v1_ref, F_ADC_CONV);
   admux[1] = ADMUX;
   timer1_start(F_SAMP_PWM);
   timer2_start(F_SAMP_RX);
@@ -2434,7 +2447,7 @@ void switch_rxtx(uint8_t tx_enable) {
     ADMUX = admux[2];
   else
     _init = 1;
-  if ((cwdec) && (mode == CW) && !sending_cw_msg) {
+  if (cwdec && (mode == CW) && !sending_cw_msg) {
     filteredstate = tx_enable;
     dec2();
   }
@@ -2487,7 +2500,7 @@ void switch_rxtx(uint8_t tx_enable) {
     si5351.SendRegister(SI_CLK_OE, TX0RX1);
     // enable RX when not in semi-qsk phase and attenuator off
     if ((!semi_qsk_timeout) || (!semi_qsk)) {
-      fastdigitalWrite(RX, !(att == 2));
+      fastdigitalWrite(RX, !(att & 0x02));
     }
     delay(1);                   // decoder blanking fix
     sym = 1;                    // reset partial decoder symbol state
@@ -2863,7 +2876,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     paramAction(action, tone_vol, 0x21, F("TONE VOLUME"), NULL, 1, 16, false);
     break;
   case CWDEC:
-    paramAction(action, cwdec, 0x22, F("CW DECODER"), offon_label, 0, 1, false);
+    paramAction(action, cwdec, 0x22, F("CW DECODER"), cwdec_label, 0, 2, false);
     break;
   case CWTONE:
     paramAction(action, cw_tone, 0x23, F("CW TONE"), cw_tone_label, 0, 1, false);
@@ -3015,8 +3028,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     paramAction(action, sr, 0x91, F("SAMPLE RATE"), NULL, INT32_MIN, INT32_MAX, false);
     break;
   case CPULOAD:
-    paramAction(action, cpu_load, 0x92, F("CPU LOAD %"), NULL, INT32_MIN,
-                INT32_MAX, false);
+    paramAction(action, cpu_load, 0x92, F("CPU LOAD %"), NULL, INT32_MIN, INT32_MAX, false);
     break;
   case PARAM_A:
     paramAction(action, param_a, 0x93, F("PARAM A"), NULL, 0, UINT16_MAX, false);
