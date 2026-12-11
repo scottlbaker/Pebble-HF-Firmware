@@ -34,8 +34,8 @@
 //
 // ============================================================================
 
-#define VERSION   "1.00G"          // firmware version
-#define TIMESTAMP "12051031"       // firmware timestamp
+#define VERSION   "1.00H"          // firmware version
+#define TIMESTAMP "12101218"       // firmware timestamp
 #define EEPROM_VERSION   2         // track eeprom layout changes
 
 // pin definitions
@@ -125,10 +125,10 @@ void printsym();
 void smart_cq_stop();
 void smart_cq_start_listen();
 void smart_cq_check();
+void dec2();
 void cw_decode();
 void stepsize_showcursor();
 void stepsize_change(int8_t);
-void dec2();
 inline int16_t process_agc_fast(int16_t);
 inline int16_t process_agc(int16_t);
 inline int16_t auto_nr(int16_t);
@@ -148,14 +148,11 @@ int16_t sdr_rx_common_q();
 int16_t sdr_rx_common_i();
 uint8_t log2(uint16_t);
 void adc_start(uint8_t, bool, uint32_t);
-void adc_stop();
 uint16_t analogSafeRead(uint8_t, uint8_t);
 uint16_t analogSampleMic();
 void timer1_start(uint32_t);
-void timer1_stop();
 void timer2_start(uint32_t);
-void timer2_stop();
-int16_t smeter();
+void smeter();
 void autotune_start();
 void autotune_print(const char *);
 void autotune_sample(int16_t);
@@ -167,6 +164,7 @@ void submenu_cwmsg();
 void submenu_draw();
 void submenu_enter(uint8_t);
 void submenu_exit();
+bool editing_cwmsg();
 void return_to_picker(bool);
 void preset_store();
 void picker_apply_preset();
@@ -174,6 +172,7 @@ bool picker_handle_event(uint8_t);
 void picker_encoder(int8_t);
 void start_rx();
 void show_banner();
+void show_reset(uint8_t);
 void show_rx_status();
 void show_vfo(int32_t);
 void show_menuid(uint8_t);
@@ -230,59 +229,60 @@ enum params_t {
   MODE,          // 2
   FILTER,        // 3
   RIT,           // 4
-  KEY_WPM,       // 5
-  KEY_MODE,      // 6
-  VOX,           // 7
-  PRESET,        // 8   -- submenu
-  CWMSGS,        // 9   -- submenu
-  SETTINGS,      // 10  -- submenu
+  XIT,           // 5
+  KEY_WPM,       // 6
+  KEY_MODE,      // 7
+  VOX,           // 8
+  PRESET,        // 9   -- submenu
+  CWMSGS,        // 10  -- submenu
+  SETTINGS,      // 11  -- submenu
 
   // Submenu (Settings)
-  TONE_VOL,      // 11
-  CWDEC,         // 12
-  CWTONE,        // 13
-  CWINTERVAL,    // 14
-  SEMIQSK,       // 15
-  KEY_SWAP,      // 16
-  SMART_CQ,      // 17
-  VFOSEL,        // 18
-  SMETER,        // 19
-  AGC,           // 20
-  NR,            // 21
-  ATT,           // 22
-  ATT2,          // 23
-  NOISE_GATE,    // 24
-  TX_DRIVE,      // 25
-  PWM_MIN,       // 26
-  PWM_MAX,       // 27
-  VFO_XTAL,      // 28
-  IQ_ADJ,        // 29
-  QUAD_ACTIVE,   // 30
-  BAND,          // 31
-  ROTARY_SWAP,   // 32
-  MY_NAME,       // 33
-  MY_CALL,       // 34
-  PRACTICE,      // 35
-  FAVORITE,      // 36
-  FW_VER,        // 37
+  TONE_VOL,      // 12
+  CWDEC,         // 13
+  CWTONE,        // 14
+  CWINTERVAL,    // 15
+  SEMIQSK,       // 16
+  KEY_SWAP,      // 17
+  SMART_CQ,      // 18
+  VFOSEL,        // 19
+  SMETER,        // 20
+  AGC,           // 21
+  NR,            // 22
+  ATT,           // 23
+  ATT2,          // 24
+  NOISE_GATE,    // 25
+  TX_DRIVE,      // 26
+  PWM_MIN,       // 27
+  PWM_MAX,       // 28
+  VFO_XTAL,      // 29
+  IQ_ADJ,        // 30
+  QUAD_ACTIVE,   // 31
+  BAND,          // 32
+  ROTARY_SWAP,   // 33
+  MY_NAME,       // 34
+  MY_CALL,       // 35
+  PRACTICE,      // 36
+  FAVORITE,      // 37
+  FW_VER,        // 38
 
   // Invisible parameters that are always saved/loaded
-  FREQA,         // 38
-  FREQB,         // 39
-  MODEA,         // 40
-  MODEB,         // 41
+  FREQA,         // 39
+  FREQB,         // 40
+  MODEA,         // 41
+  MODEB,         // 42
 
-  MODE_FILT,     // 42
-  MODE_NR,       // 43
-  MODE_STEP,     // 44
+  MODE_FILT,     // 43
+  MODE_NR,       // 44
+  MODE_STEP,     // 45
 
   // Optional parameters for debug and calibration
-  CALIB,         // 45
-  SR,            // 46
-  CPULOAD,       // 47
-  PARAM_A,       // 48
-  PARAM_B,       // 49
-  PARAM_C,       // 50
+  CALIB,         // 46
+  SR,            // 47
+  CPULOAD,       // 48
+  PARAM_A,       // 49
+  PARAM_B,       // 50
+  PARAM_C,       // 51
 
   // eeprom addresses for the sub-menu vars
   PRESET1 = 100,
@@ -319,7 +319,7 @@ enum step_t {
 
 uint32_t stepsizes[10] = {10000000, 1000000, 500000, 100000, 10000,
                           1000,     500,     100,    10,     1};
-volatile uint8_t stepsize = STEP_1k;
+uint8_t stepsize = STEP_1k;
 
 // name and callsign can be edited
 char my_name[USERNAME_LENGTH] = {"MYNAME"};
@@ -329,9 +329,9 @@ char my_call[CALLSIGN_LENGTH] = {"MYCALL"};
 // name and callsign (expanded when message sent)
 #define CW_MESSAGE_LENGTH 48
 char cw_msg[6][CW_MESSAGE_LENGTH] = {
+    "CQ CQ DE $C",
     "CQ POTA DE $C",
     "CQ SOTA DE $C",
-    "$C",
     "GE TKS 5NN 5NN NAME IS $N HW?",
     "FB RPTR TX 5W ANT EFW 73 CUAGN",
     "73 GL TU EE"
@@ -398,13 +398,13 @@ void fastdigitalWrite(uint8_t pin, uint8_t val) {
   }
 }
 
-static uint8_t rx_ph_q = 90;
-static uint8_t practice = false;
-static uint8_t favorite = 0;
-volatile int8_t  volume = 12;
-volatile uint8_t vox = 0;
-volatile uint8_t sending_cw_msg = false;
-volatile uint8_t cw_repeating_tx = false;
+uint8_t rx_ph_q = 90;
+uint8_t practice = false;
+uint8_t favorite = 0;
+int8_t  volume = 12;
+uint8_t vox = 0;
+uint8_t sending_cw_msg = false;
+uint8_t cw_repeating_tx = false;
 
 class LCD : public Print {
 public:
@@ -467,7 +467,6 @@ public:
   void setCursor(uint8_t x, uint8_t y) { cmd(0x80 | (x + y * 0x40)); }
   void cursor() { cmd(0x0e); }
   void noCursor() { cmd(0x0c); }
-  void noDisplay() { cmd(0x08); }
   void createChar(uint8_t l, uint8_t glyph[]) {
     cmd(0x40 | ((l & 0x7) << 3));
     for (uint8_t i=0; i<8; i++) write(glyph[i]);
@@ -596,36 +595,25 @@ public:
     I2C_SCL_LO();
     return data;
   }
-  inline void resume() {
-  }
+  void begin() {};
+  inline void resume() {}
   inline void suspend() {
     I2C_SDA_LO(); // pin sharing SDA/LCD_RS
   }
-
-  void begin() {};
-  void beginTransmission(uint8_t addr) {
-    start();
-    SendByte(addr << 1);
-  };
   bool write(uint8_t byte) {
     SendByte(byte);
     return 1;
-  };
-  uint8_t endTransmission() {
-    stop();
-    return 0;
   };
 };
 
 I2C i2c;
 class SI5351 {
 public:
-  volatile int32_t _fout;
   volatile uint8_t _div;
   volatile uint16_t _msa128min512;
   volatile uint32_t _msb128;
   volatile uint8_t pll_regs[8];
-  volatile uint32_t fxtal = F_XTAL;
+  uint32_t fxtal = F_XTAL;
 
 #define BB0(x) ((uint8_t)(x)) // bash byte x of int32_t
 #define BB1(x) ((uint8_t)((x) >> 8))
@@ -723,10 +711,6 @@ public:
     }
   }
 
-  void phase(int8_t n, uint32_t div_nom, uint32_t div_denom, uint16_t phase) {
-    SendRegister(n + 165, phase * (div_nom / div_denom) / 90);
-  }
-
   void reset() {
     SendRegister(177, 0xA0);
   }
@@ -746,7 +730,7 @@ public:
     if (fout < 500000) {
       rdiv = 7;
       fout *= 128;
-    } // Divide by 128 for fout 4..500kHz
+    }
     uint16_t d;
     if (fout < 30000000)
       d = (16 * fxtal) / fout;
@@ -772,21 +756,10 @@ public:
       reset();
     }
     oe(0b00000011); // output enable CLK0, CLK1
-    _fout = fout;   // cache
     _div = d;
     _msa128min512 = fvcoa / fxtal * 128 - 512;
     _msb128 = ((uint64_t)(fvcoa % fxtal) * _MSC * 128) / fxtal;
   }
-
-  void freqb(uint32_t fout) { // Set a CLK2 to fout Hz (on PLLB)
-    uint16_t d = (16 * fxtal) / fout;
-    if (d % 2)
-      d++; // even numbers preferred for divider (AN619 p.4 and p.6)
-    uint32_t fvcoa = d * fout;
-    ms(MSNB, fvcoa, fxtal);
-    ms(MS2, fvcoa, fout, PLLB, 0, 0, 0);
-  }
-
   uint8_t RecvRegister(uint8_t reg) {
     i2c.start(); // Data write to set the register address
     i2c.SendByte(SI5351_ADDR << 1);
@@ -814,11 +787,11 @@ public:
 static SI5351 si5351;
 
 #ifdef DEBUG
-static uint32_t sr = 0;
-static uint32_t cpu_load = 0;
-volatile uint16_t param_a = 0;
-volatile int16_t param_b = 0;
-volatile int16_t param_c = 0;
+uint32_t sr = 0;
+uint32_t cpu_load = 0;
+uint16_t param_a = 0;
+int16_t param_b = 0;
+int16_t param_c = 0;
 #endif // DEBUG
 
 static uint32_t save_event_time = 0;
@@ -850,18 +823,16 @@ const char *stepsize_label[] = {"10M", "1M",  ".5M", "100K", "10K",
 const char *att_label[] = {"0dB",   "-13dB", "-20dB", "-33dB",
                            "-40dB", "-53dB", "-60dB", "-73dB"};
 
-const char *smeter_label[] = {"OFF", "DBM", "S", "SBAR", "WPM"};
 const char *agc_label[] = {"OFF", "FAST", "SLOW"};
 const char *cw_tone_label[] = {"600", "700"};
 const char *keyer_label[] = { "STRAIGHT", "IAMBIC A", "IAMBIC B", "ULTIMATIC"};
 const char *favorite_label[] = { "CW MSG", "SETTINGS"};
 
 enum mode_t { DIG, LSB, USB, CW };
-volatile uint8_t mode = CW;
+uint8_t mode = CW;
+uint8_t filt_n = 0;
 volatile uint16_t numSamples = 0;
-
 volatile uint8_t tx_gate = 0;
-volatile uint8_t filt_n = 0;
 
 inline void _vox(bool trigger) {
   if (trigger) {
@@ -890,9 +861,9 @@ inline int16_t arctan3(int16_t q, int16_t i) {
 #define magn(i, q) (abs(i) > abs(q) ? abs(i) + (abs(q) / 4) : abs(q) + (abs(i) / 4))
 
 uint8_t lut[256];
+uint8_t vox_thresh = 4;
+uint8_t txdrive = 2;
 volatile uint8_t amp;
-volatile uint8_t vox_thresh = 4;
-volatile uint8_t txdrive = 2;
 
 // change the radio mode
 void mode_change(uint8_t oldmode, uint8_t newmode) {
@@ -1027,9 +998,9 @@ void dsp_tx() {
   } // enable carrier
 }
 
-volatile uint32_t cw_offset;
-volatile uint8_t tone_vol = 12;
-volatile uint8_t cw_tone = 0;
+uint32_t cw_offset;
+uint8_t tone_vol = 12;
+uint8_t cw_tone = 0;
 const uint32_t tones[] = {(F_MCU*600ULL)/20000000, (F_MCU*700ULL)/20000000};
 volatile int8_t p_sin = 0;       // initialized with A*sin(0) = 0
 volatile int8_t n_cos = 448 / 4; // initialized with A*cos(t) = A
@@ -1057,7 +1028,7 @@ void dsp_tx_cw() {
   if (OCR1BL < lut[255]) {
     // soft rising slope against key-clicks
     for (uint16_t i=30; i!=0; i--) {
-      OCR1BL = lut[pgm_read_byte_near(ramp[i])];
+      OCR1BL = lut[pgm_read_byte_near(ramp + i)];
       delayMicroseconds(60);
     }
   }
@@ -1102,7 +1073,7 @@ uint8_t cw_msg_id = 0;       // selected message
 #define SELECT_VALUE   2
 #define MENU_NEXT      3
 
-volatile uint8_t menumode = NOT_IN_MENU;
+uint8_t menumode = NOT_IN_MENU;
 bool in_settings = false;
 bool vfo_locked  = false;
 
@@ -1130,12 +1101,12 @@ uint8_t picker_sel  = 0;   // current slot within the submenu
 
 // menu parameter actions
 enum action_t { UPDATE, UPDATE_MENU, NEXT_MENU, LOAD, SAVE, SKIP, NEXT_CH };
-volatile int8_t menu = 0; // current parameter id selected in menu
-volatile uint8_t cwdec = 1;
-static uint8_t sym;
-static uint32_t amp32 = 0;
+int8_t menu = 0; // current parameter id selected in menu
+uint8_t cwdec = 1;
+uint8_t sym;
+uint32_t amp32 = 0;
+char cwbuf[] = "                ";
 volatile uint32_t _amp32 = 0;
-static char cwbuf[] = "                ";
 volatile uint8_t cw_event = false;
 
 // print spaces
@@ -1165,17 +1136,15 @@ bool filteredstatebefore = LOW;
 uint32_t starttimehigh;
 uint32_t highduration;
 uint32_t hightimesavg;
-uint32_t lowtimesavg;
 uint32_t startttimelow;
 uint32_t lowduration;
-uint32_t laststarttime = 0;
 uint8_t wpm = 25;
 
 // While a repeating CQ is between transmissions
-// listen for a CW reply and cancel the repeat if one is heard.
+// listen for a CW reply and cancel the repeat if one is heard
 // Smart CQ uses the decoder's already-filtered CW state
-// It does not require successful character decoding,
-// only several plausible key-down pulses.
+// It does not require successful character decoding
+// only several plausible key-down pulses
 
 #define SMART_CQ_SETTLE_MS       150UL
 #define SMART_CQ_WINDOW_MS      5000UL
@@ -1185,7 +1154,6 @@ uint8_t wpm = 25;
 
 uint8_t  smart_cq_enabled   = true;
 uint8_t  smart_cq_listening = false;
-uint8_t  smart_cq_active = false;
 uint8_t  smart_cq_edges = 0;
 uint8_t  smart_cq_prev_state = LOW;
 uint32_t smart_cq_start = 0;
@@ -1193,7 +1161,6 @@ uint32_t smart_cq_edge_time = 0;
 
 void smart_cq_stop() {
   smart_cq_listening = false;
-  smart_cq_active = false;
   smart_cq_edges = 0;
 }
 
@@ -1211,7 +1178,6 @@ void smart_cq_check() {
     smart_cq_stop();
     return;
   }
-
   uint32_t now = millis();
   if ((now - smart_cq_start) >= SMART_CQ_WINDOW_MS) {
     smart_cq_stop();
@@ -1221,7 +1187,6 @@ void smart_cq_check() {
     smart_cq_prev_state = filteredstate;
     return;
   }
-
   if (filteredstate != smart_cq_prev_state) {
     uint32_t duration = now - smart_cq_edge_time;
     smart_cq_edge_time = now;
@@ -1236,7 +1201,7 @@ void smart_cq_check() {
         cw_msg_event = 0;
         smart_cq_stop();
         lcd.noCursor();
-        lcd.setCursor(0, 0);
+        lcd.setCursor(0,0);
         lcd.print(F("CW HEARD        "));
         return;
       }
@@ -1245,74 +1210,14 @@ void smart_cq_check() {
   }
 }
 
-// CW decoder
-inline void cw_decode() {
-  static int32_t avg_noise = 256;
-  int32_t amp32 = _amp32;
-  int8_t  nbtime;
-  int32_t threshold;
-  // noise tracking when quiet
-  if (!filteredstate) avg_noise += (amp32 - avg_noise) / 256;
-  if (cwdec == 1) threshold = avg_noise + (avg_noise >> 2);
-  // use lower threshold so weak elements can be recognized
-  else threshold = avg_noise + (avg_noise >> 3);
-  realstate = (amp32 > threshold);
-  if (realstate != realstatebefore) {
-    laststarttime = millis();
-  }
-  // noise blanker
-  if (cwdec == 1) nbtime = 25;
-  // use shorter nbtime so weak elements are not clipped
-  else nbtime = 18;
-  if ((millis() - laststarttime) >= nbtime) {
-    if (realstate != filteredstate) {
-      filteredstate = realstate;
-    }
-  } else {
-    // prevent noise floor from collapsing
-    avg_noise += avg_noise / 256;
-  }
-  // soft noise floor
-  if (avg_noise < 100) avg_noise = 100;
-  dec2();
-  realstatebefore = realstate;
-}
-
-// display stepsize with cursor
-void stepsize_showcursor() {
-  if (submenu_type != NOT_SUBMENU) {
-    lcd.noCursor();
-    return;
-  }
-  lcd.setCursor(stepsize+1, 1);
-  lcd.cursor();
-}
-
-// change the stepsize
-void stepsize_change(int8_t val) {
-  stepsize += val;
-  if (stepsize < STEP_1M) stepsize = STEP_10;
-  if (stepsize > STEP_10) stepsize = STEP_1M;
-  stepsize_showcursor();
-}
-
-// Morse decoder
+// CW decoder :: element space timing + character assembly
 void dec2() {
   if (filteredstate != filteredstatebefore) {
-    if (!menumode) {
-      lcd.noCursor();
-      lcd.setCursor(15,1);
-      lcd.print((filteredstate) ? 'R' : ' ');
-      stepsize_showcursor();
-    }
     if (filteredstate == HIGH) {
       starttimehigh = millis();
       lowduration = (millis() - startttimelow);
-      if ((sym > 1) && lowduration > (hightimesavg * 2))  {
+      if ((sym > 1) && (lowduration > ((hightimesavg * 29UL)>>4)))  {
         printsym();
-        if (hightimesavg > 0) {
-          wpm = 1600 / hightimesavg;
-        }
       }
       if (lowduration >= hightimesavg * (5)) {
         sym = 1;
@@ -1345,15 +1250,82 @@ void dec2() {
   filteredstatebefore = filteredstate;
 }
 
+#define CW_NORMAL  1
+
+// CW decoder :: key-down/key-up detection
+inline void cw_decode() {
+  static int32_t avg_noise = 24000;
+  int32_t threshold;
+  bool new_state;
+  uint8_t blank_ms = (cwdec == CW_NORMAL) ? 20 : 18;
+  static uint8_t  blanking = 0;
+  static uint32_t last_ms = 0;
+  int32_t amp = (int32_t)_amp32;
+  // noise tracking when quiet
+  if (!filteredstate) avg_noise += (amp - avg_noise) / 256;
+  // noise bounds
+  if (avg_noise < 20000) avg_noise = 20000;
+  if (avg_noise > 30000) avg_noise = 30000;
+  // state change with hysteresis
+  if (!realstate) {
+    if (cwdec == CW_NORMAL) {
+      threshold = avg_noise + (avg_noise >> 1);
+    } else {
+      threshold = avg_noise + (avg_noise >> 1) - (avg_noise >> 3);
+    }
+    new_state = (amp > threshold);
+  }
+  else {
+    if (cwdec == CW_NORMAL) {
+      threshold = avg_noise + (avg_noise >> 3);
+    } else {
+      threshold = avg_noise + (avg_noise >> 3) + (avg_noise >> 4);
+    }
+    new_state = amp > threshold;
+  }
+  // debounce reduces false dits from noise spikes
+  if (new_state != realstate) {
+    blanking = 1;
+    last_ms = millis();
+    realstate = new_state;
+  }
+  if (blanking) {
+    if ((millis() - last_ms) >= blank_ms) {
+      if (realstate != filteredstate) filteredstate = realstate;
+      blanking = 0;
+    }
+  }
+  dec2();
+  realstatebefore = realstate;
+}
+
+// display stepsize with cursor
+void stepsize_showcursor() {
+if (menumode || (submenu_type != NOT_SUBMENU)) {
+    lcd.noCursor();
+    return;
+  }
+  lcd.setCursor(stepsize + 1, 1);
+  lcd.cursor();
+}
+
+// change the stepsize
+void stepsize_change(int8_t val) {
+  stepsize += val;
+  if (stepsize < STEP_1M) stepsize = STEP_10;
+  if (stepsize > STEP_10) stepsize = STEP_1M;
+  stepsize_showcursor();
+}
+
 #define F_SAMP_PWM (78125)
 #define F_SAMP_RX  (62500)
 #define F_ADC_CONV (192307 / 2)  // 192307 produced audio clicks
 
-volatile uint8_t agc   = 2;
-volatile uint8_t nr    = 2;
-volatile uint8_t att   = 0;
-volatile uint8_t att2  = 2;
-volatile uint8_t _init = 0;
+uint8_t agc   = 2;
+uint8_t nr    = 2;
+uint8_t att   = 0;
+uint8_t att2  = 2;
+uint8_t _init = 0;
 
 // Old AGC algorithm which only increases gain, but does not decrease it for
 // very strong signals. Maximum possible gain is x32 (in practice, x31) so AGC
@@ -1524,13 +1496,13 @@ inline int16_t filt_var(int16_t za0) {
 #define __atan2(z)  (__UA/8  + __UA/22) * z
 
 static uint32_t absavg256 = 0;
-volatile uint32_t _absavg256 = 0;
-volatile int16_t i, q;
+uint32_t _absavg256 = 0;
+uint32_t max_absavg256 = 0;
+int16_t i, q;
 int16_t v[14]; // Process Q (down-sampled) samples
 int16_t vi[7];
 
 uint8_t autotune_active = false;
-uint8_t autotune_done = false;
 uint8_t autotune_restart = false;
 
 inline int16_t slow_dsp(int16_t i_ac2, int16_t q_ac2) {
@@ -1585,6 +1557,7 @@ inline int16_t slow_dsp(int16_t i_ac2, int16_t q_ac2) {
   static uint8_t absavg256cnt;
   if (!(absavg256cnt--)) {
     _absavg256 = absavg256;
+    if (_absavg256 > max_absavg256) max_absavg256 = _absavg256;
     absavg256 = 0;
   } else {
     absavg256 += abs(ac);
@@ -1598,11 +1571,14 @@ inline int16_t slow_dsp(int16_t i_ac2, int16_t q_ac2) {
     default: break;
   }
   // CW decoder feed point
-  if (!(absavg256cnt % 64)) {
+  static uint8_t amp32cnt = 63;
+  if (amp32cnt == 0) {
     _amp32 = amp32;
     amp32 = 0;
+    amp32cnt = 63;
   } else {
     amp32 += abs(ac);
+    amp32cnt--;
   }
   // volume control
   switch (volume) {
@@ -1633,7 +1609,8 @@ typedef void (*func_t)(void);
 volatile func_t func_ptr;
 
 volatile uint8_t admux[3];
-volatile int16_t ocomb, qh;
+volatile int16_t ocomb;
+int16_t  qh;
 
 #pragma GCC push_options
 #pragma GCC optimize("Ofast") // compiler-optimization for speed
@@ -1783,15 +1760,6 @@ void adc_start(uint8_t adcpin, bool ref1v1, uint32_t fs) {
 #endif
 }
 
-void adc_stop() {
-  ADCSRA &= ~(1 << ADIE);
-  ADCSRA |= (1 << ADPS2) | (1 << ADPS1) | (1 << ADPS0);
-#ifdef ADC_NR
-  sleep_disable();
-#endif
-  ADMUX = (1 << REFS0); // restore reference voltage AREF (5V)
-}
-
 // performs classical analogRead with default Arduino
 // sample-rate and analog reference setting; restores previous settings
 uint16_t analogSafeRead(uint8_t pin, uint8_t ref1v1=false) {
@@ -1850,11 +1818,6 @@ void timer1_start(uint32_t fs) {
   OCR1BL = 0x00; // OC1B (PWM_OUT)
 }
 
-void timer1_stop() {
-  OCR1AL = 0x00;
-  OCR1BL = 0x00;
-}
-
 // start timer 2
 void timer2_start(uint32_t fs) {
   ASSR &= ~(1 << AS2);
@@ -1867,92 +1830,48 @@ void timer2_start(uint32_t fs) {
   OCR2A   = ((F_CPU / 64) / fs) - 1;
 }
 
-void timer2_stop() {        // Stop Timer 2 interrupt
-  TIMSK2 &= ~(1 << OCIE2A); // disable timer compare interrupt
-  delay(1);                 // wait for any interrupts
-}
+#define FONT_LOGO  '\x01'
+#define FONT_VFOA  '\x02'
+#define FONT_VFOB  '\x03'
+#define FONT_LOCK  '\x04'
 
-#define N_FONTS 8
+#define N_FONTS 4
 const byte fonts[N_FONTS][8] PROGMEM = {
-  // 1) logo
   {0x08, 0x04, 0x0A, 0x05, 0x0A, 0x04, 0x08, 0x00},
-  // 2) s-meter, 0 bars
-  {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
-  // 3) s-meter, 1 bars
-  {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10},
-  // 4) s-meter, 2 bars
-  {0x10, 0x10, 0x14, 0x14, 0x14, 0x14, 0x14, 0x14},
-  // 5) s-meter, 3 bars
-  {0x10, 0x10, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15},
-  // 6) vfo-a
   {0x0C, 0x12, 0x1E, 0x12, 0x12, 0x00, 0x00, 0x00},
-  // 7) vfo-b
   {0x1C, 0x12, 0x1C, 0x12, 0x1C, 0x00, 0x00, 0x00},
-  // 8) vfo-locked
   {0x0C, 0x12, 0x1E, 0x1E, 0x1E, 0x00, 0x00, 0x00}
 };
 
 #define VFOA  0
 #define VFOB  1
 
-volatile bool change = true;
-volatile int32_t vfo_freq = INIT_FREQ;
-static int32_t vfo[] = {INIT_FREQ, INIT_FREQ};
-static uint8_t vfomode[] = {CW, CW};
-volatile uint8_t vfosel = VFOA;
-volatile int32_t rit = 0;
-volatile uint8_t semi_qsk = false;
+bool change = true;
+int32_t  vfo_freq = INIT_FREQ;
+int32_t  vfo[] = {INIT_FREQ, INIT_FREQ};
+uint8_t  vfomode[] = {CW, CW};
+uint8_t  vfosel = VFOA;
+uint8_t  semi_qsk = 0;
+int32_t  rit = 0;
+int8_t   xit_offset = 0;
+uint8_t  smode = 1;
+uint16_t smeter_cnt = 0;
 
-#define DBM     1
-#define SDIGIT  2
-#define SBAR    3
-#define WPM     4
-
-uint8_t smode = SDIGIT;
-uint32_t max_absavg256 = 0;
-int16_t dbm;
-static int16_t smeter_cnt = 0;
-
-int16_t smeter() {
-  max_absavg256 = max(_absavg256, max_absavg256); // peak
+// simplified s-meter
+void smeter() {
+  int16_t dbm;
   if ((smode) && ((++smeter_cnt % 2048) == 0)) {  // set calculation rate
     float rms = (float)max_absavg256 * (float)(1 << att2);
     rms /= 1.707e11f;  // magic number
-    dbm = 10 * log10((rms * rms) / 50) + 30; // from rmsV to dBm at 50R
+    dbm = 10 * log10((rms * rms) / 50) + 30; // from rms V to dBm at 50R
     lcd.noCursor();
-    if (smode == DBM) {    // dBm meter
-      lcd.setCursor(9,0);
-      lcd.print(dbm);
-      lcd.print(F("dBm "));
-    }
-    if (smode == SDIGIT) { // S-meter
-      uint8_t s = (dbm < -63) ? ((dbm - -127) / 6) : (((uint8_t)(dbm - -73)) / 10) * 10;
-      lcd.setCursor(14,0);
-      if (s < 10) {
-        lcd.print('S');
-      }
-      lcd.print(s);
-    }
-    if (smode == SBAR) {   // S-bar
-      int8_t s = (dbm < -63) ? ((dbm - -127) / 6) : (((uint8_t)(dbm - -73)) / 10) * 10;
-      char tmp[5];
-      for (uint8_t i = 0; i != 4; i++) {
-        tmp[i] = max(2, min(5, s + 1));
-        s = s - 3;
-      }
-      tmp[4] = 0;
-      lcd.setCursor(12,0);
-      lcd.print(tmp);
-    }
-    if (smode == WPM) {    // wpm-indicator
-      lcd.setCursor(14,0);
-      if (mode == CW) lcd.print(wpm);
-      lcd_blanks(2);
-    }
+    uint8_t sdigit = (dbm < -63) ? ((dbm - -127) / 6) : (((uint8_t)(dbm - -73)) / 10) * 10;
+    lcd.setCursor(14,0);
+    if (sdigit < 10) lcd.print('S');
+    lcd.print(sdigit);
     stepsize_showcursor();
-    max_absavg256 /= 2; // Implement peak hold/decay for all meter types
+    max_absavg256 /= 2;     // peak hold/decay
   }
-  return dbm;
 }
 
 // =======================================
@@ -1986,21 +1905,18 @@ void autotune_start() {
 
 void autotune_print(const char *msg) {
   lcd.noCursor();
-  lcd.setCursor(11, 1);
+  lcd.setCursor(11,1);
   lcd.print(msg);
 }
 
 // auto-tune sampling and zero-crossing detection
 void autotune_sample(int16_t sample) {
-
   static uint16_t loopcount = 0;  // sample loop count
   static uint8_t  valid = 0;      // valid sample
   static uint8_t  nhc_count = 0;  // negative sample count
   static uint8_t  phc_count = 0;  // positive sample count
-
   if (abs(sample) > AT_THRESH) valid = 1;
   else valid = 0;
-
   switch (autotune_state) {
     case AT_IDLE:
       loopcount = 0;
@@ -2132,10 +2048,10 @@ void show_preset(uint32_t v) {
 // for preset sub-menu
 void submenu_preset() {
   lcd.noCursor();
-  lcd.setCursor(0, 0);
+  lcd.setCursor(0,0);
   lcd.print(F("KNOB=go SEL=save"));
-  lcd.setCursor(0, 1);
-  lcd.print((vfosel) ? '\x07' : '\x06');
+  lcd.setCursor(0,1);
+  lcd.print((vfosel) ? FONT_VFOB : FONT_VFOA);
   lcd.print(picker_sel + 1);
   lcd.print(' ');
   uint32_t v = get_preset(picker_sel);
@@ -2152,9 +2068,9 @@ void submenu_preset() {
 // for cwmsg sub-menu
 void submenu_cwmsg() {
   lcd.noCursor();
-  lcd.setCursor(0, 0);
-  lcd_blanks(16);
-  lcd.setCursor(0, 1);
+  lcd.setCursor(0,0);
+  lcd.print(F("KNOB=ed SEL=send"));
+  lcd.setCursor(0,1);
   lcd.print(picker_sel + 1);
   lcd.print(F(": "));
   char *p = cw_msg[picker_sel];
@@ -2187,6 +2103,10 @@ void submenu_exit() {
   change = true;
 }
 
+bool editing_cwmsg() {
+  return (menumode>=SELECT_VALUE)&&(menu>=CWMSG1&&menu<=CWMSG6);
+}
+
 // return from CW-message string edit
 // if save==true writes EEPROM; if save==false the edit is discarded
 void return_to_picker(bool save) {
@@ -2210,7 +2130,7 @@ void return_to_picker(bool save) {
 void preset_store() {
   eeprom_write_dword((uint32_t *)(PRESET_EEPROM + 4 * picker_sel),
                      (uint32_t)vfo_freq | ((uint32_t)mode << 24));
-  lcd.setCursor(0, 1);
+  lcd.setCursor(0,1);
   lcd.print(F("Saved to "));
   lcd.print(picker_sel + 1);
   lcd_blanks(5);
@@ -2273,6 +2193,11 @@ bool picker_handle_event(uint8_t event) {
       menu = CWMSG1 + picker_sel;
       menumode = SELECT_VALUE;
       paramAction(UPDATE_MENU, menu);
+      lcd.noCursor();
+      lcd.setCursor(0, 0);
+      lcd.print(F("MENU=ex SEL=save"));
+      lcd.setCursor((0 % 8) + 1, 1);
+      lcd.cursor();
     } else if (event == (BR | SC)) {
       cw_msg_id = picker_sel;
       cw_tx_msg(cw_msg[picker_sel]);
@@ -2322,8 +2247,20 @@ void show_banner() {
   lcd_blanks(16);
 }
 
+// show factory reset message
+void show_reset(uint8_t x) {
+  lcd.setCursor(0,1);
+  lcd.print(F("FACTORY RESET "));
+  if (x) lcd.print('?');
+  else lcd.print('!');
+  lcd_blanks(5);
+  delay(500);
+  wdt_reset();
+}
+
+// show rx status
 void show_rx_status() {
-  lcd.setCursor(14, 1);
+  lcd.setCursor(14,1);
   if (cw_msg_event && !tx_gate) {
     // show the message number
     lcd.print((char)('1' + cw_msg_id));
@@ -2341,11 +2278,11 @@ void show_vfo(int32_t freq) {
     return;
   }
   char ch;
-  if (vfo_locked) ch = '\x08';
+  if (vfo_locked) ch = FONT_LOCK;
   else if (rit) ch = ' ';
   else {
-    if (vfosel) ch = '\x07';
-    else ch = '\x06';
+    if (vfosel) ch = FONT_VFOB;
+    else ch = FONT_VFOA;
   }
   lcd.setCursor(0,1);
   lcd.print(ch);
@@ -2390,13 +2327,15 @@ void show_menuid(uint8_t menuid) {
 
 void show_label(uint8_t action, uint8_t menuid, const __FlashStringHelper *label) {
   if (action == UPDATE_MENU) {
-    lcd.setCursor(0,0);
-    show_menuid(menuid);
-    lcd.print(label);
-    lcd_blanks(10);
+    if (!editing_cwmsg()) {
+      lcd.setCursor(0,0);
+      show_menuid(menuid);
+      lcd.print(label);
+      lcd_blanks(10);
+    }
     lcd.setCursor(0,1); // value on next line
     if (menumode >= SELECT_VALUE) lcd.print('>');
-  } else { // UPDATE (not in menu)
+  } else {
     lcd.setCursor(0,1);
     lcd.print(label);
     lcd.print(F(": "));
@@ -2467,11 +2406,11 @@ void switch_rxtx(uint8_t tx_enable) {
         lcd.print('T');
       }
       if (mode == CW) {
-        si5351.freq_calc_fast(-cw_offset);
+        si5351.freq_calc_fast(-cw_offset + xit_offset);
         si5351.SendPLLRegisterBulk();
       } else {
         if (rit)
-          si5351.freq_calc_fast(0);
+          si5351.freq_calc_fast(xit_offset);
         si5351.SendPLLRegisterBulk();
       }
       si5351.SendRegister(SI_CLK_OE, TX1RX0);
@@ -2485,7 +2424,7 @@ void switch_rxtx(uint8_t tx_enable) {
     // ramp down amplitude
     if (OCR1BL != 0) {
       for (uint16_t i = 0; i != 31; i++) {
-        OCR1BL = lut[pgm_read_byte_near(ramp[i])];
+        OCR1BL = lut[pgm_read_byte_near(ramp + i)];
         delayMicroseconds(60);
       }
     }
@@ -2530,7 +2469,7 @@ uint8_t cw_tx(char ch) {
       cw_scroll_buf[16] = '\0';
       if (submenu_type == SUBMENU_CWMSG && !cw_repeating_tx) {
         lcd.noCursor();
-        lcd.setCursor(0, 1);
+        lcd.setCursor(0,1);
         lcd.print(cw_scroll_buf);
       }
       uint8_t k = 0x80;
@@ -2566,7 +2505,7 @@ uint8_t cw_tx_str(char *msg) {
   cw_scroll_buf[16] = '\0';
   if (submenu_type == SUBMENU_CWMSG && !cw_repeating_tx) {
     lcd.noCursor();
-    lcd.setCursor(0, 1);
+    lcd.setCursor(0,1);
     lcd_blanks(16);
   }
   uint8_t interrupted = 0;
@@ -2614,7 +2553,6 @@ void cw_tx_msg(char *msg) {
   if (!interrupted && cw_msg_interval &&
     (cw_msg[cw_msg_id][0] == 'C') && (cw_msg[cw_msg_id][1] == 'Q')) {
     cw_msg_event = millis() + (1000UL * cw_msg_interval);
-    smart_cq_active = smart_cq_enabled;
     if (smart_cq_enabled) {
       smart_cq_start_listen();
     } else {
@@ -2672,7 +2610,7 @@ void actionCommon(uint8_t action, uint8_t *ptr, uint8_t size) {
 
 // paramAction main
 template <typename T>
-void paramAction(uint8_t action, volatile T &value, uint8_t menuid,
+void paramAction(uint8_t action, T &value, uint8_t menuid,
                  const __FlashStringHelper *label, const char *enumArray[],
                  int32_t _min, int32_t _max, bool continuous) {
   switch (action) {
@@ -2705,8 +2643,6 @@ void paramAction(uint8_t action, volatile T &value, uint8_t menuid,
 // paramAction overload for character strings
 void paramAction(uint8_t action, char *value, uint8_t menuid,
                  const __FlashStringHelper *label, uint8_t size) {
-  const uint8_t _min = ' ';
-  const uint8_t _max = 'Z';
   static uint8_t pos = 0;
   switch (action) {
   case NEXT_CH:
@@ -2718,35 +2654,38 @@ void paramAction(uint8_t action, char *value, uint8_t menuid,
   case UPDATE_MENU:
     if (menumode != MENU_NEXT) pos = 0;
     if (pos >= size) pos = 0;
-
     if (menumode == SELECT_VALUE)
       menumode = MENU_NEXT; // enter edit mode for strings
-    // handle editing when current position is null-terminated
-    if (value[pos] == 0) {
+    while (encoder_val != 0) {
+      char ch = value[pos];
       if (encoder_val > 0) {
-        value[pos] = _min;  // start from space (' ')
-        encoder_val = 0;
-      } else if (encoder_val < 0) {
-        value[pos] = _max;  // wrap to 'Z'
-        encoder_val = 0;
+        if (ch == 0 || ch == ' ') ch = '$';
+        else if (ch == '$') ch = '/';
+        else if (ch == '/') ch = '0';
+        else if (ch >= '0' && ch < '9') ch++;
+        else if (ch == '9') ch = '?';
+        else if (ch == '?') ch = 'A';
+        else if (ch >= 'A' && ch < 'Z') ch++;
+        else ch = 'Z';
+        encoder_val--;
+      } else {
+        if (ch == 0 || ch == ' ' || ch == '$') ch = ' ';
+        else if (ch == '/') ch = '$';
+        else if (ch == '0') ch = '/';
+        else if (ch > '0' && ch <= '9') ch--;
+        else if (ch == '?') ch = '9';
+        else if (ch == 'A') ch = '?';
+        else if (ch > 'A' && ch <= 'Z') ch--;
+        else ch = 'Z';
+        encoder_val++;
       }
-    } else {
-      int16_t newval = (int16_t)value[pos] + encoder_val;
-      if (newval < _min)
-        value[pos] = _min;
-      else if (newval > _max)
-        value[pos] = _max;
-      else
-        value[pos] = (char)newval;
-      encoder_val = 0;
+      value[pos] = ch;
     }
-    // for short strings (name/callsign), treat space as string terminator
+    // for name/callsign, treat space as string terminator
     if (size <= USERNAME_LENGTH && value[pos] == ' ') {
-      value[pos] = 0;
-      for (uint8_t i = pos + 1; i < size; i++)
-        value[i] = 0; // null-terminate the remainder
+      for (uint8_t i = pos; i < size; i++)
+        value[i] = 0;
     }
-
     show_label(action, menuid, label);
     for (uint8_t i = 0; i < 13; i++) {
       char ch = value[(pos / 8) * 8 + i];
@@ -2755,7 +2694,7 @@ void paramAction(uint8_t action, char *value, uint8_t menuid,
       else
         break;
     }
-    lcd.print('\x01'); // print terminator
+    lcd.print(FONT_LOGO); // print terminator
     lcd_blanks(10);
     if (menumode >= SELECT_VALUE) {
       lcd.setCursor((pos % 8) + 1, 1);
@@ -2817,21 +2756,24 @@ int8_t paramAction(uint8_t action, uint8_t id) {
   case RIT:
     paramAction(action, rit, 0x14, F("RIT"), offon_label, 0, 1, false);
     break;
+  case XIT:
+    paramAction(action, xit_offset, 0x15, F("XIT"), NULL, -100, 100, false);
+    break;
   case KEY_WPM:
-    paramAction(action, keyer_speed, 0x15, F("KEYER SPEED"), NULL, 1, 60, false);
+    paramAction(action, keyer_speed, 0x16, F("KEYER SPEED"), NULL, 1, 60, false);
     break;
   case KEY_MODE:
-    paramAction(action, keyer_mode, 0x16, F("KEYER MODE"), keyer_label, 0, 3, false);
+    paramAction(action, keyer_mode, 0x17, F("KEYER MODE"), keyer_label, 0, 3, false);
     break;
   case VOX:
-    paramAction(action, vox, 0x17, F("VOX"), offon_label, 0, 1, false);
+    paramAction(action, vox, 0x18, F("VOX"), offon_label, 0, 1, false);
     break;
   case PRESET:
     if (action == UPDATE_MENU) {
       if (menumode >= SELECT_VALUE) {
         submenu_enter(SUBMENU_PRESET);
       } else {
-        show_label(action, 0x18, F("FREQ PRESETS"));
+        show_label(action, 0x19, F("FREQ PRESETS"));
         lcd_blanks(16);
       }
     } else {
@@ -2844,7 +2786,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
       if (menumode >= SELECT_VALUE) {
         submenu_enter(SUBMENU_CWMSG);
       } else {
-        show_label(action, 0x19, F("CW MESSAGES"));
+        show_label(action, 0x1A, F("CW MESSAGES"));
         lcd_blanks(16);
       }
     } else {
@@ -2860,7 +2802,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
         menumode = SELECT_MENU;
         paramAction(UPDATE_MENU, menu);
       } else {
-        show_label(action, 0x1A, F("SETTINGS"));
+        show_label(action, 0x1B, F("SETTINGS"));
         lcd_blanks(16);
       }
     } else {
@@ -2897,7 +2839,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     paramAction(action, vfosel, 0x31, F("VFO SELECT"), vfosel_label, 0, 1, false);
     break;
   case SMETER:
-    paramAction(action, smode, 0x32, F("S-METER"), smeter_label, 0, _N(smeter_label) - 1, false);
+    paramAction(action, smode, 0x32, F("S-METER"), offon_label, 0, 1, false);
     break;
   case AGC:
     paramAction(action, agc, 0x33, F("AGC"), agc_label, 0, _N(agc_label) - 1, false);
@@ -2965,7 +2907,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
       eeprom_write_block(my_call, (void *)CALLSIGN_ADDRESS, CALLSIGN_LENGTH);
     } else if (action == SKIP) {
     } else {
-      paramAction(action, my_call, 0x54, F("USER CALLSIGN"), CALLSIGN_LENGTH);
+      paramAction(action, my_call, 0x54, F("CALLSIGN"), CALLSIGN_LENGTH);
     }
     break;
   case PRACTICE:
@@ -3310,6 +3252,7 @@ void setup() {
   cw_offset = tones[cw_tone];
 
 #ifdef DEBUG
+  uint32_t t0, t1;
   // Benchmark dsp_tx() ISR
   func_ptr = dsp_tx;
   t0 = micros();
@@ -3415,25 +3358,29 @@ void setup() {
   }
 #endif // DIAG
 
-  // Load parameters from EEPROM, reset to factory defaults
-  // when stored values are from a different version
+  uint8_t reset_pressed = 0;
+
+  // check for menu pressed during powerup
+  if (BUTTON_PRESSED) {
+    show_reset(1);
+    // for factory reset .. any button must be pressed and held
+    if (delayWithKeySense(TWO_SECONDS)) reset_pressed = 0;
+    else reset_pressed = 1;
+  }
+  // reset to factory defaults
   paramAction(LOAD, FW_VER);
-  if ((eeprom_version != EEPROM_VERSION) || BUTTON_PRESSED) {
+  if ((eeprom_version != EEPROM_VERSION) || reset_pressed) {
     eeprom_version = EEPROM_VERSION;
     paramAction(SAVE, ALL);  // save all parameters
-    lcd.setCursor(0,1);
-    lcd.print(F("FACTORY RESET"));
-    lcd_blanks(5);
-    delay(500);
-    wdt_reset();
+    show_reset(0);
   } else {
     paramAction(LOAD, ALL);  // load all parameters
   }
   show_banner();
   si5351.iqmsa = 0; // enforce PLL reset
   change = true;
-  vox = false; // disable VOX
-  rit = false; // disable RIT
+  vox = 0;          // disable VOX
+  rit = 0;          // disable RIT
   vfo_freq = vfo[vfosel];
   band_check();
   if (vfomode[VFOA] > CW) vfomode[VFOA] = CW;
@@ -3489,8 +3436,7 @@ void loop() {
     cw_decode();
   if (!menumode && !submenu_type) {
     if (cw_event) {
-      const char offv[] = {0, 7, 3, 5, 3, 7, 8};
-      offset = offv[smode];
+      if (smode) offset=3; else offset=0;
       lcd.noCursor();
       cw_event = false;
       lcd.setCursor(0,0);
@@ -3572,9 +3518,7 @@ void loop() {
     }
     switch (event) {
     case BL | SC:
-      // While editing a CW message string:
-      // Menu = cancel (discard) and return to the picker on the same slot
-      if (menumode >= SELECT_VALUE && (menu >= CWMSG1 && menu <= CWMSG6)) {
+      if (editing_cwmsg()) {
         return_to_picker(false);   // discard changes
         break;
       }
@@ -3628,8 +3572,8 @@ void loop() {
       event = 0;
       paramAction(UPDATE_MENU, menu);
       break;
-    case BR | SC: // Mode change - Button Right, Single Click
-      if (menumode >= SELECT_VALUE && (menu >= CWMSG1 && menu <= CWMSG6)) {
+    case BR | SC:
+      if (editing_cwmsg()) {
         return_to_picker(true);    // save changes
         break;
       }
@@ -3793,6 +3737,10 @@ void loop() {
       encoder_val = 0;
     }
     if (encoder_change || (prev_menumode != menumode)) {
+      if ((menumode == SELECT_VALUE) && encoder_change && (menu == XIT)) {
+        if (encoder_val < 0) encoder_val = -10;
+        else encoder_val = 10;
+      }
       uint8_t mode_before_menu = mode;
       paramAction(UPDATE_MENU, (menumode) ? menu : 0);
       if (mode_before_menu != mode) {
@@ -3920,11 +3868,13 @@ void loop() {
         picker_encoder(encoder_val);
         encoder_val = 0;
       }
-      if (cw_event && submenu_type == SUBMENU_CWMSG) {
+      if (cw_event) {
         cw_event = false;
-        lcd.noCursor();
-        lcd.setCursor(0, 0);
-        lcd.print(cwbuf); // print the decoder buffer
+        if (submenu_type != SUBMENU_CWMSG || sending_cw_msg) {
+          lcd.noCursor();
+          lcd.setCursor(0,0);
+          lcd.print(cwbuf); // print the decoder buffer
+        }
       }
     } else {
       // hack for reversing rotary-encoder direction
