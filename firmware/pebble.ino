@@ -34,8 +34,8 @@
 //
 // ============================================================================
 
-#define VERSION   "1.00I"          // firmware version
-#define TIMESTAMP "12101218"       // firmware timestamp
+#define VERSION   "1.00J"          // firmware version
+#define TIMESTAMP "12230000"       // firmware timestamp
 #define EEPROM_VERSION   2         // track eeprom layout changes
 
 // pin definitions
@@ -55,7 +55,7 @@
 #define DIT        13   // PB5     (pin 17)
 #define AUDIO1     14   // PC0/A0  (pin 23)
 #define AUDIO2     15   // PC1/A1  (pin 24)
-#define DVM        16   // PC2/A2  (pin 25)
+#define MIC        16   // PC2/A2  (pin 25)
 #define BUTTONS    17   // PC3/A3  (pin 26)
 #define LCD_RS     18   // PC4     (pin 27)
 #define SDA        18   // PC4     (pin 27)
@@ -66,8 +66,12 @@
 #define DAH_PRESSED         (!(PINB & (1 << PB4)))
 #define KEY_PRESSED   (DIT_PRESSED || DAH_PRESSED)
 
-#define LONG_PRESS   500   // long button press (ms)
-#define XTRA_PRESS  1000   // extra long button press (ms)
+#define LONG_PRESS   350   // long button press (ms)
+#define XTRA_PRESS   950   // extra long button press (ms)
+#define BE_THRESHOLD 999   // 4.88V
+#define BR_THRESHOLD 890   // 4.34V
+
+#define DEBOUNCE      10   // debounce time (ms)
 
 #define READ_ROT_A            ((PIND >> PD6) & 1)
 #define READ_ROT_B            ((PIND >> PD7) & 1)
@@ -83,6 +87,10 @@ uint8_t rotary_swap = NO_SWAP;
 
 #define CW_NR     0
 #define SSB_NR    2
+
+#define INIT_THRESH    5   // initial VOX threshold
+#define DIG_THRESH    50   // VOX threshold for digital modes
+#define INIT_TXDRIVE   4   // initial txdrive
 
 #define BAND_20M  0
 #define BAND_40M  1
@@ -105,23 +113,19 @@ uint8_t bandsel = BAND_20M;
 #error "Unsupported architecture, select Arduino Uno board definition"
 #endif
 
-#if (F_CPU != 16000000)
-#error "Unsupported clock frequency, must specify 16MHz clock"
-#endif
-
-#include <avr/sleep.h>
-#include <avr/wdt.h>
 #include <avr/eeprom.h>
 
 // function prototypes
 void fastpinMode(uint8_t, uint8_t);
 void fastdigitalWrite(uint8_t, uint8_t);
+uint32_t msTime();
+void wait_us(uint16_t);
+void wait_ms(uint16_t);
+bool delayWithKeySense(uint16_t);
 void dsp_tx();
 inline void minsky();
 void dummy();
 void dsp_tx_cw();
-void wait_us(uint16_t);
-bool delayWithKeySense(uint16_t);
 void lcd_blanks(uint8_t);
 void printsym();
 void smart_cq_stop();
@@ -132,7 +136,7 @@ void cw_decode();
 void stepsize_showcursor();
 void stepsize_change(int8_t);
 inline int16_t process_agc_fast(int16_t);
-inline int16_t process_agc(int16_t);
+inline int16_t process_agc_slow(int16_t);
 inline int16_t auto_nr(int16_t);
 inline int16_t process_nr(int16_t);
 inline int16_t filt_var(int16_t);
@@ -149,7 +153,7 @@ void sdr_rx_07();
 inline int16_t sdr_rx_common_q();
 inline int16_t sdr_rx_common_i();
 uint8_t log2(uint16_t);
-void adc_start(uint8_t, bool, uint32_t);
+void adc_start(uint8_t, bool);
 uint16_t analogSafeRead(uint8_t, uint8_t);
 uint16_t analogSampleMic();
 void timer1_start(uint32_t);
@@ -174,7 +178,7 @@ bool picker_handle_event(uint8_t);
 void picker_encoder(int8_t);
 void start_rx();
 void show_banner();
-void show_reset(uint8_t);
+void show_reset(char, uint16_t);
 void show_rx_status();
 void show_vfo(int32_t);
 void show_menuid(uint8_t);
@@ -186,10 +190,13 @@ void cw_tx_msg(char *msg);
 void process_encoder_tuning_step(int8_t);
 int8_t paramAction(uint8_t action, uint8_t id);
 void init_pins();
+void init_timer0();
 void init_encoder();
 void init_lcd();
+void init_adc();
 void build_lut();
 void band_check();
+void vfo_check();
 void update_PaddleLatch();
 void loadWPM(uint8_t);
 inline bool bug_dit_pressed();
@@ -199,6 +206,7 @@ inline void _vox(bool);
 inline int16_t arctan3(int16_t, int16_t);
 void mode_change(uint8_t, uint8_t);
 inline int16_t ssb(int16_t);
+void brsc_exit();
 
 const char *vfosel_label[] = {"A", "B"};
 const char *mode_label[4] = {"DIG", "LSB", "USB", "CW"};
@@ -209,7 +217,6 @@ const char *mode_label[4] = {"DIG", "LSB", "USB", "CW"};
 #define USERNAME_LENGTH  10
 #define CALLSIGN_LENGTH  10
 
-#define PARAM_EEPROM     0x010   // 0x010 -> 0x100
 #define CWMSG_EEPROM     0x100   // 0x100 -> 0x2FF
 #define PRESET_EEPROM    0x300   // 0x300 -> 0x31F
 #define USERNAME_ADDRESS 0x3E0   // 0x3E0 -> 0x3EF
@@ -220,10 +227,7 @@ const char *mode_label[4] = {"DIG", "LSB", "USB", "CW"};
 #define MAIN_MENU_END       SETTINGS
 #define SETTINGS_MENU_START TONE_VOL
 #define SETTINGS_MENU_END   FW_VER
-
-#define N_PARAMS   FW_VER
-#define I_PARAMS    4
-#define ALL_PARAMS (N_PARAMS + I_PARAMS)
+#define ALL_PARAMS          MODEB
 
 enum params_t {
   _NULL = 0,
@@ -270,23 +274,16 @@ enum params_t {
   FAVORITE,      // 37
   FW_VER,        // 38
 
-  // Invisible parameters that are always saved/loaded
+  // invisible parameters that are always saved/loaded
   FREQA,         // 39
   FREQB,         // 40
   MODEA,         // 41
   MODEB,         // 42
 
-  MODE_FILT,     // 43
-  MODE_NR,       // 44
-  MODE_STEP,     // 45
-
-  // Optional parameters for debug and calibration
-  CALIB,         // 46
-  SR,            // 47
-  CPULOAD,       // 48
-  PARAM_A,       // 49
-  PARAM_B,       // 50
-  PARAM_C,       // 51
+  // multi-byte parameters are saved/loaded by actionCommon()
+  MODE_FILT,     // 43  .. 2 bytes
+  MODE_NR,       // 44  .. 2 bytes
+  MODE_STEP,     // 45  .. 2 bytes
 
   // eeprom addresses for the sub-menu vars
   PRESET1 = 100,
@@ -341,16 +338,12 @@ char cw_msg[6][CW_MESSAGE_LENGTH] = {
     "73 GL TU EE"
 };
 
-// configuration switches
-#define KEY_CLICK 1
-#define FIXEDSCALE
+// reduce sidetone clicks
+#define KEY_CLICK    1
 
 #define SI5351_ADDR 0x60 // si5351 I2C address
 #define F_XTAL 26000000  // si5351 clock
-#undef F_CPU
-#define F_CPU 20007000 // CPU actual clock
-#undef F_MCU
-#define F_MCU 20000000 // CPU reference clock
+#define F_CLK  20000000  // CPU actual clock
 
 // si5351 clock controls
 #define TX1RX0 0b11111011
@@ -358,8 +351,8 @@ char cw_msg[6][CW_MESSAGE_LENGTH] = {
 #define TX0RX1 0b11111100
 #define TX0RX0 0b11111111
 
-// fast pinMode using direct port math
-void fastpinMode(uint8_t pin, uint8_t mode) {
+// I/O pin configuration
+void fastpinMode(uint8_t pin, uint8_t pinmode) {
   volatile uint8_t *ddr, *port;
   uint8_t bit;
   if (pin <= 7) {
@@ -371,10 +364,10 @@ void fastpinMode(uint8_t pin, uint8_t mode) {
   } else {
     return;
   }
-  if (mode == INPUT) {
+  if (pinmode == INPUT) {
     *ddr &= ~(1 << bit);
     *port &= ~(1 << bit);
-  } else if (mode == INPUT_PULLUP) {
+  } else if (pinmode == INPUT_PULLUP) {
     *ddr &= ~(1 << bit);
     *port |= (1 << bit);
   } else {        // OUTPUT
@@ -382,8 +375,8 @@ void fastpinMode(uint8_t pin, uint8_t mode) {
   }
 }
 
-// fast digitalWrite using direct port math
-void fastdigitalWrite(uint8_t pin, uint8_t val) {
+// write to a digital output pin
+void fastdigitalWrite(uint8_t pin, uint8_t pinval) {
   volatile uint8_t *port;
   uint8_t bit;
   if (pin <= 7) {
@@ -395,89 +388,90 @@ void fastdigitalWrite(uint8_t pin, uint8_t val) {
   } else {
     return;
   }
-  if (val == false) {
-    *port &= ~(1 << bit);
-  } else {
-    *port |= (1 << bit);
+  if (pinval) *port |= (1 << bit);
+  else *port &= ~(1 << bit);
+}
+
+enum mode_t { DIG, LSB, USB, CW };
+enum filt_t {FULL, _3000HZ, _2400HZ, _1800HZ, _500HZ, _200HZ, _100HZ, _50HZ};
+enum vfo_t  {VFOA, VFOB};
+
+uint8_t  mode = CW;
+uint8_t  filt_bw = FULL;
+volatile uint8_t tx_gate = 0;
+uint8_t  rx_ph_q = 90;
+uint8_t  practice = false;
+uint8_t  favorite = 0;
+int8_t   volume = 12;
+uint8_t  vox = OFF;
+uint8_t  vox_thresh = INIT_THRESH;
+uint8_t  txdrive = INIT_TXDRIVE;
+int32_t  vfo_freq = INIT_FREQ;
+int32_t  vfo[] = {INIT_FREQ, INIT_FREQ};
+uint8_t  vfomode[] = {CW, CW};
+uint8_t  vfosel = VFOA;
+uint8_t  semi_qsk = 0;
+int32_t  rit = OFF;
+int8_t   xit_offset = 0;
+uint8_t  agc   = 2;
+uint8_t  nr    = 2;
+uint8_t  att   = 0;
+uint8_t  att2  = 2;
+uint8_t  smode = 1;
+uint16_t smeter_cnt = 0;
+uint8_t  vox_tx = 0;
+uint8_t  vox_sample = 0;
+uint16_t vox_adc = 0;
+uint8_t  pwm_min = 0;
+uint8_t  pwm_max = 160;
+
+uint8_t  sending_cw_msg = false;
+uint8_t  cw_repeating_tx = false;
+uint32_t save_event_time = 0;
+volatile uint16_t numSamples = 0;
+
+// millisecond time
+volatile uint32_t msTimer = 0;
+
+// timer 0 interrupt service routine
+ISR(TIMER0_COMPA_vect) {
+  msTimer++;
+}
+
+// read the current msTimer value
+uint32_t msTime() {
+  uint8_t sreg = SREG;
+  cli();
+  uint32_t t = msTimer;
+  SREG = sreg;
+  return t;
+}
+
+// microsecond delay
+void wait_us(uint16_t x) {
+  uint32_t t = ((uint32_t)x << 2) - x - (x >> 4);
+  for (uint32_t i = 0; i < t; i++) {
+    asm volatile("");
   }
 }
 
-uint8_t rx_ph_q = 90;
-uint8_t practice = false;
-uint8_t favorite = 0;
-int8_t  volume = 12;
-uint8_t vox = 0;
-uint8_t sending_cw_msg = false;
-uint8_t cw_repeating_tx = false;
+void wait_ms(uint16_t dly) {
+  uint32_t start = msTime();
+  while ((msTime() - start) < dly) {
+    asm volatile("");
+  }
+}
 
-class LCD : public Print {
-public:
-#define _dn 0 // PD0 to PD3 connect to D4 to D7
-#define _en 4 // PD4 - MUST have pull-up resistor
-#define _rs 4 // PC4 - MUST have pull-up resistor
-#define LCD_RS_HI() DDRC &= ~(1 << _rs); asm("nop");
-#define LCD_RS_LO() DDRC |= 1 << _rs;
-#define LCD_EN_LO() PORTD &= ~(1 << _en);
-#define LCD_EN_HI() PORTD |= (1 << _en);
-#define LCD_PREP_NIBBLE(b) (PORTD & ~(0xf << _dn)) | (b) << _dn | 1 << _en
-
-  void begin() {
-    DDRD |= 0xf << _dn | 1 << _en; // Make data, EN outputs
-    DDRC |= 1 << _rs;
-    delayMicroseconds(50000);
-    LCD_RS_LO();
-    LCD_EN_LO();
-    cmd(0x33);                // set to 8-bit
-    delayMicroseconds(4500);
-    cmd(0x33);
-    delayMicroseconds(4500);
-    cmd(0x33);
-    delayMicroseconds(150);   // set to 8-bit
-    cmd(0x32);                // set to 4-bit
-    cmd(0x28);                // config: 2-line, 5x8
-    cmd(0x0c);                // display on
-    cmd(0x01);                // clear display
-    delay(3);                 // wait for clear to complete
-    cmd(0x06);                // left entry, shift-dec
+bool delayWithKeySense(uint16_t ms) {
+  uint32_t start = msTime();
+  while ((msTime() - start) < ms) {
+    if (KEY_PRESSED) {
+      while (KEY_PRESSED) wait_us(1);
+      return true;
+    }
   }
-  void nib(uint8_t b) {
-    noInterrupts();
-    PORTD = LCD_PREP_NIBBLE(b);
-    delayMicroseconds(4);
-    LCD_EN_LO();
-    interrupts();
-    delayMicroseconds(60);
-  }
-  void cmd(uint8_t b) {
-    nib(b >> 4);
-    nib(b & 0xf);
-  }
-  size_t write(uint8_t b) {
-    noInterrupts();
-    uint8_t nibh = LCD_PREP_NIBBLE(b >> 4);
-    PORTD = nibh;
-    uint8_t nibl = LCD_PREP_NIBBLE(b & 0xf);
-    LCD_RS_HI();
-    LCD_EN_LO();
-    PORTD = nibl;
-    LCD_RS_LO();
-    LCD_RS_HI();
-    LCD_EN_LO();
-    LCD_RS_LO();
-    interrupts();
-    delayMicroseconds(60); // Execution time  (37+4)*1.25 us
-    return 1;
-  }
-  void setCursor(uint8_t x, uint8_t y) { cmd(0x80 | (x + y * 0x40)); }
-  void cursor() { cmd(0x0e); }
-  void noCursor() { cmd(0x0c); }
-  void createChar(uint8_t l, uint8_t glyph[]) {
-    cmd(0x40 | ((l & 0x7) << 3));
-    for (uint8_t i=0; i<8; i++) write(glyph[i]);
-  }
-};
-
-LCD lcd;
+  return false;
+}
 
 volatile int8_t  encoder_val = 0;
 volatile uint8_t enc_state = 0;
@@ -507,6 +501,75 @@ ISR(PCINT2_vect) {
     }
   }
 }
+
+class LCD : public Print {
+public:
+#define _dn 0 // PD0 to PD3 connect to D4 to D7
+#define _en 4 // PD4 - MUST have pull-up resistor
+#define _rs 4 // PC4 - MUST have pull-up resistor
+#define LCD_RS_HI() DDRC &= ~(1 << _rs); asm("nop");
+#define LCD_RS_LO() DDRC |= 1 << _rs;
+#define LCD_EN_LO() PORTD &= ~(1 << _en);
+#define LCD_EN_HI() PORTD |= (1 << _en);
+#define LCD_PREP_NIBBLE(b) (PORTD & ~(0xf << _dn)) | (b) << _dn | 1 << _en
+
+  void begin() {
+    DDRD |= 0xf << _dn | 1 << _en; // Make data, EN outputs
+    DDRC |= 1 << _rs;
+    wait_us(50000);
+    LCD_RS_LO();
+    LCD_EN_LO();
+    cmd(0x33);                // set to 8-bit
+    wait_us(4500);
+    cmd(0x33);
+    wait_us(4500);
+    cmd(0x33);
+    wait_us(150);             // set to 8-bit
+    cmd(0x32);                // set to 4-bit
+    cmd(0x28);                // config: 2-line, 5x8
+    cmd(0x0c);                // display on
+    cmd(0x01);                // clear display
+    wait_ms(3);               // wait for clear to complete
+    cmd(0x06);                // left entry, shift-dec
+  }
+  void nib(uint8_t b) {
+    noInterrupts();
+    PORTD = LCD_PREP_NIBBLE(b);
+    wait_us(4);
+    LCD_EN_LO();
+    interrupts();
+    wait_us(60);
+  }
+  void cmd(uint8_t b) {
+    nib(b >> 4);
+    nib(b & 0xf);
+  }
+  size_t write(uint8_t b) {
+    noInterrupts();
+    uint8_t nibh = LCD_PREP_NIBBLE(b >> 4);
+    PORTD = nibh;
+    uint8_t nibl = LCD_PREP_NIBBLE(b & 0xf);
+    LCD_RS_HI();
+    LCD_EN_LO();
+    PORTD = nibl;
+    LCD_RS_LO();
+    LCD_RS_HI();
+    LCD_EN_LO();
+    LCD_RS_LO();
+    interrupts();
+    wait_us(60);
+    return 1;
+  }
+  void setCursor(uint8_t x, uint8_t y) { cmd(0x80 | (x + y * 0x40)); }
+  void cursor() { cmd(0x0e); }
+  void noCursor() { cmd(0x0c); }
+  void createChar(uint8_t l, uint8_t glyph[]) {
+    cmd(0x40 | ((l & 0x7) << 3));
+    for (uint8_t i=0; i<8; i++) write(glyph[i]);
+  }
+};
+
+LCD lcd;  // instantiate the LCD class
 
 class I2C {
 public:
@@ -572,7 +635,7 @@ public:
   inline uint8_t RecvBit(uint8_t mask) {
     I2C_SCL_HI();
     uint16_t i = 60000;
-    // wait util slave release SCL to HIGH or timeout at 3ms
+    // wait until slave release SCL to HIGH or timeout at 3ms
     for (; !(I2C_SCL_GET()) && i; i--);
     uint8_t data = I2C_SDA_GET();
     I2C_SCL_LO();
@@ -610,7 +673,8 @@ public:
   };
 };
 
-I2C i2c;
+I2C i2c;  // instantiate the I2C class
+
 class SI5351 {
 public:
   volatile uint8_t _div;
@@ -788,38 +852,18 @@ public:
   }
 #define SI_CLK_OE 3
 };
-static SI5351 si5351;
 
-#ifdef DEBUG
-uint32_t sr = 0;
-uint32_t cpu_load = 0;
-uint16_t param_a = 0;
-int16_t param_b = 0;
-int16_t param_c = 0;
-#endif // DEBUG
-
-static uint32_t save_event_time = 0;
-static uint8_t vox_tx = 0;
-static uint8_t vox_sample = 0;
-static uint16_t vox_adc = 0;
-
-// PWM value for which PA reaches its minimum:
-static uint8_t pwm_min = 0;
-
-// PWM value for which PA reaches its maximum
-static uint8_t pwm_max = 160;
+SI5351 si5351;  // instantiate the si5351 class
 
 uint8_t mode_filt[] = {0, 4}; // filter for SSB, CW
 uint8_t mode_step[] = {STEP_1k, STEP_500};   // stepsize for SSB, CW
 uint8_t mode_nr[] = {SSB_NR, CW_NR};  // noise reduction for SSB, CW
 
-#define N_FILT 7
-
 const char *offon_label[2] = {"OFF", "ON"};
 const char *cwdec_label[3] = {"OFF", "NORMAL", "WEAK CW"};
 
-const char *filt_label[N_FILT + 1] = {"FULL", "3000", "2400", "1800",
-                                      "500",  "200",  "100",  "50"};
+const char *filt_label[] = {"FULL", "3000", "2400", "1800",
+                             "500",  "200",  "100",  "50"};
 
 const char *stepsize_label[] = {"10M", "1M",  ".5M", "100K", "10K",
                                 "1K",  ".5K", "100", "10",   "1"};
@@ -832,12 +876,6 @@ const char *cw_tone_label[] = {"500", "600", "700"};
 const char *keyer_label[] = { "STRAIGHT", "IAMBIC A", "IAMBIC B", "ULTIMATIC", "BUG"};
 const char *favorite_label[] = { "CW MSG", "SETTINGS"};
 
-enum mode_t { DIG, LSB, USB, CW };
-uint8_t mode = CW;
-uint8_t filt_n = 0;
-volatile uint16_t numSamples = 0;
-volatile uint8_t tx_gate = 0;
-
 inline void _vox(bool trigger) {
   if (trigger) {
     tx_gate = (tx_gate) ? 254 : 255;
@@ -848,7 +886,7 @@ inline void _vox(bool trigger) {
 
 #define F_SAMP_TX 4800
 #define _UA 600
-#define MAX_DP ((filt_n == 0) ? _UA : (filt_n == 3) ? _UA / 4 : _UA / 2)
+#define MAX_DP ((filt_bw == FULL) ? _UA : (filt_bw == _1800HZ) ? _UA / 4 : _UA / 2)
 #define _atan2(z) (_UA / 8 + _UA / 22 - _UA / 22 * z) * z
 
 // simplification .. not accurate at all, but fast
@@ -864,29 +902,32 @@ inline int16_t arctan3(int16_t q, int16_t i) {
 
 #define magn(i, q) (abs(i) > abs(q) ? abs(i) + (abs(q) / 4) : abs(q) + (abs(i) / 4))
 
-uint8_t lut[256];
-uint8_t vox_thresh = 4;
-uint8_t txdrive = 2;
-volatile uint8_t amp;
-
 // change the radio mode
 void mode_change(uint8_t oldmode, uint8_t newmode) {
-  static uint8_t saved_vox_thresh = 0;
-  static uint8_t saved_vox = 0;
+  static uint8_t saved_vox = OFF;
+  static uint8_t saved_vox_thresh = INIT_THRESH;
+  static uint8_t saved_bw = FULL;
   if (oldmode == newmode) return;
   if (newmode == DIG) {
-    saved_vox_thresh = vox_thresh;
     saved_vox = vox;
-    vox_thresh = 50;
-    vox = 1;
+    saved_vox_thresh = vox_thresh;
+    saved_bw = filt_bw;
+    vox_thresh = DIG_THRESH;
+    vox = ON;
+    filt_bw = FULL;
   } else if (oldmode == DIG) {
-    vox_thresh = saved_vox_thresh;
     vox = saved_vox;
+    vox_thresh = saved_vox_thresh;
+    filt_bw = saved_bw;
   }
 }
 
-static uint8_t quad_enabled = false;
+uint8_t lut[256];
+int16_t _adc;
+uint8_t quad_enabled = false;
+
 volatile uint8_t quad = 0;
+volatile uint8_t amp;
 
 inline int16_t ssb(int16_t in) {
   static int16_t dc, z1;
@@ -925,15 +966,9 @@ inline int16_t ssb(int16_t in) {
   uint16_t _amp = magn(i / 2, q / 2); // -6dB gain (correction)
 
   _vox(_amp > vox_thresh);
-#ifdef FIXEDSCALE
-  if (txdrive >= 8 || _amp >= (255u >> txdrive))
-    _amp = 255;
-  else
-    _amp <<= txdrive;
-#else
-  _amp = _amp << (txdrive);
-  _amp = ((_amp > 255) || (txdrive == 8)) ? 255 : _amp;
-#endif // FIXEDSCALE
+  // limit amplitude to 255
+  if (txdrive >= 8 || _amp >= (255U >> txdrive)) _amp = 255;
+  else _amp <<= txdrive;
   amp = (tx_gate) ? lut[_amp] : 0;
 
   static int16_t prev_phase;
@@ -949,14 +984,11 @@ inline int16_t ssb(int16_t in) {
       quad = !quad;
     }
   }
-
-#ifdef MAX_DP
+  // dp should be less than half unit-angle
   if (dp > MAX_DP) {
-    // dp should be less than half unit-angle
     prev_phase = phase - (dp - MAX_DP);
     dp = MAX_DP;
   }
-#endif
   // calculate frequency-difference based on phase-difference
   if (mode == USB)
     return dp * (F_SAMP_TX / _UA);
@@ -970,7 +1002,6 @@ inline int16_t ssb(int16_t in) {
 // It performs in real-time the ADC sampling, calculation of SSB
 // phase-differences, calculation of SI5351 frequency registers and send the
 // registers to SI5351 over I2C.
-static int16_t _adc;
 void dsp_tx() {
   int16_t adc;
   adc = ADC;
@@ -1005,7 +1036,7 @@ void dsp_tx() {
 enum tone_t { TONE_500, TONE_600, TONE_700 };
 
 uint32_t cw_offset;
-uint8_t tone_vol = 12;
+uint8_t tone_vol = 15;
 uint8_t cw_tone = TONE_600;
 const uint32_t tones[] = {500UL, 600UL, 700UL};
 const uint8_t alpha_table[] = {84, 100, 116};
@@ -1036,7 +1067,7 @@ void dsp_tx_cw() {
     // soft rising slope against key-clicks
     for (uint16_t i=30; i!=0; i--) {
       OCR1BL = lut[pgm_read_byte_near(ramp + i)];
-      delayMicroseconds(60);
+      wait_us(60);
     }
   }
 #endif // KEY_CLICK
@@ -1050,26 +1081,6 @@ const char m2c[] PROGMEM = "~ "
                            "***H*7*G*8*90************?_****\"**.****@***'**-***"
                            "*****;!*)*****,****:****";
 
-// microsecond delay
-void wait_us(uint16_t x) {
-  uint16_t t = ((x * 3) + (x>>1));
-  for (uint16_t i=0; i<t; i++) {
-    asm("");
-  }
-}
-
-bool delayWithKeySense(uint16_t ms) {
-  uint32_t start = millis();
-  while ((millis() - start) < ms) {
-    wdt_reset();
-    if (KEY_PRESSED) {
-      while (KEY_PRESSED) wdt_reset(); // wait
-      return true;
-    }
-  }
-  return false;
-}
-
 uint8_t cw_msg_interval = 5; // CW message repeat interval
 uint32_t cw_msg_event = 0;
 uint8_t cw_msg_id = 0;       // selected message
@@ -1081,8 +1092,10 @@ uint8_t cw_msg_id = 0;       // selected message
 #define MENU_NEXT      3
 
 uint8_t menumode = NOT_IN_MENU;
+uint8_t prev_menumode = NOT_IN_MENU;
 bool in_settings = false;
 bool vfo_locked  = false;
+bool vfo_refresh = true;
 
 // button event codes
 enum event_t {
@@ -1175,7 +1188,7 @@ void smart_cq_start_listen() {
   smart_cq_listening = true;
   smart_cq_edges = 0;
   smart_cq_prev_state = filteredstate;
-  smart_cq_start = millis();
+  smart_cq_start = msTime();
   smart_cq_edge_time = smart_cq_start;
 }
 
@@ -1185,7 +1198,7 @@ void smart_cq_check() {
     smart_cq_stop();
     return;
   }
-  uint32_t now = millis();
+  uint32_t now = msTime();
   if ((now - smart_cq_start) >= SMART_CQ_WINDOW_MS) {
     smart_cq_stop();
     return;
@@ -1221,8 +1234,8 @@ void smart_cq_check() {
 void cw_dec2() {
   if (filteredstate != filteredstatebefore) {
     if (filteredstate == HIGH) {
-      starttimehigh = millis();
-      lowduration = (millis() - startttimelow);
+      starttimehigh = msTime();
+      lowduration = (msTime() - startttimelow);
       if ((sym > 1) && (lowduration > ((hightimesavg * 29UL)>>4)))  {
         printsym();
       }
@@ -1232,8 +1245,8 @@ void cw_dec2() {
       }
     }
     if (filteredstate == LOW) {
-      startttimelow = millis();
-      highduration = (millis() - starttimehigh);
+      startttimelow = msTime();
+      highduration = (msTime() - starttimehigh);
       // reject if too short
       #define MIN_HIGH_MARK  17
       if (highduration < MIN_HIGH_MARK) {
@@ -1251,7 +1264,7 @@ void cw_dec2() {
       }
     }
   }
-  if (((millis() - startttimelow) >= hightimesavg * 6) && (sym > 1)) {
+  if (((msTime() - startttimelow) >= hightimesavg * 6) && (sym > 1)) {
     printsym(); // write if no more letters
   }
   filteredstatebefore = filteredstate;
@@ -1293,11 +1306,11 @@ void cw_decode() {
   // debounce reduces false dits from noise spikes
   if (new_state != realstate) {
     blanking = 1;
-    last_ms = millis();
+    last_ms = msTime();
     realstate = new_state;
   }
   if (blanking) {
-    if ((millis() - last_ms) >= blank_ms) {
+    if ((msTime() - last_ms) >= blank_ms) {
       if (realstate != filteredstate) filteredstate = realstate;
       blanking = 0;
     }
@@ -1310,7 +1323,7 @@ void cw_decode() {
 
 // display stepsize with cursor
 void stepsize_showcursor() {
-if (menumode || (submenu_type != NOT_SUBMENU)) {
+  if (menumode || (submenu_type != NOT_SUBMENU)) {
     lcd.noCursor();
     return;
   }
@@ -1330,13 +1343,9 @@ void stepsize_change(int8_t val) {
 #define F_SAMP_RX  (62500)
 #define F_ADC_CONV (192307 / 2)  // 192307 produced audio clicks
 
-uint8_t agc   = 2;
-uint8_t nr    = 2;
-uint8_t att   = 0;
-uint8_t att2  = 2;
 uint8_t _init = 0;
 
-// Old AGC algorithm which only increases gain, but does not decrease it for
+// fast AGC algorithm which only increases gain, but does not decrease it for
 // very strong signals. Maximum possible gain is x32 (in practice, x31) so AGC
 // range is x1 to x31 = 30dB approx. Decay time is fine (about 1s) but attack
 // time is much slower than I like. For weak/medium signals it aims to keep the
@@ -1355,30 +1364,28 @@ inline int16_t process_agc_fast(int16_t in) {
 }
 
 // Contribution by Alan, M0PUB: Experimental new AGC algorithm.
-// ASSUMES: Input sample values are constrained to a maximum of +/-4096 to avoid
-// integer overflow in earlier calculations.
+// ASSUMES: Input sample values are constrained to a maximum of +/-4096
+// to avoid to avoid integer overflow in earlier calculations
 //
-// This algorithm aims to keep signals between a peak sample value of 1024 -
-// 1536, with fast attack but slow decay.
+// This algorithm aims to keep signals between a peak sample value of
+// 1024 - 1536, with fast attack but slow decay
 //
-// The variable centiGain actually represents the applied gain x 128 - i.e. the
-// numeric gain applied is centiGain/128
+// The variable centiGain actually represents the applied gain x 128
+// i.e. the numeric gain applied is centiGain/128
 //
 // Since the largest valid input sample has a value of +/- 4096, centiGain
-// should never be less than 32 (i.e. a 'gain' of 0.25). The maximum value for
-// centiGain is 32767, and hence a gain of 255. So the AGC range is 0.25:255, or
-// approx. 60dB.
-//
-// Variable 'slowdown' allows the decay time to be slowed down so that it is not
-// directly related to the value of centiCount.
+// should never be less than 32 (i.e. a 'gain' of 0.25).
+// The maximum value for centiGain is 32767, and hence a gain of 255
+// So the AGC range is 0.25:255, or ~60dB
 
-static int16_t centiGain = 128;
-#define DECAY_FACTOR 400 // AGC decay occurs <DECAY_FACTOR> slower than attack.
-static uint16_t decayCount = DECAY_FACTOR;
-#define HI(x) ((x) >> 8)
-#define LO(x) ((x) & 0xFF)
+#define DECAY_FACTOR 400   // AGC decay is <DECAY_FACTOR> slower than attack
+uint16_t decayCount = DECAY_FACTOR;
+int16_t centiGain = 128;
 
-inline int16_t process_agc(int16_t in) {
+#define HI(x) ((x) >> 8)   // upper byte of 16-bit value x
+#define LO(x) ((x) & 0xFF) // lower byte of 16-bit value x
+
+inline int16_t process_agc_slow(int16_t in) {
   static bool small = true;
   int16_t out;
 
@@ -1429,14 +1436,14 @@ inline int16_t filt_var(int16_t za0) {
   static int16_t za1, za2;
   static int16_t zb0, zb1, zb2;
   static int16_t zc0, zc1, zc2;
-  if (filt_n < 4) { // for SSB filters
+  if (filt_bw < _500HZ) { // for SSB filters
     // 1st Order (SR=8kHz) IIR in Direct Form I, 8x8:16
     static int16_t zz1, zz2;
     zz2 = zz1;
     zz1 = za0;
     za0 = (30 * (za0 - zz2) + 25 * zz1) / 32; // 300-Hz
     // 4th Order (SR=8kHz) IIR in Direct Form I, 8x8:16
-    switch (filt_n) {
+    switch (filt_bw) {
       case 1:
         zb0 = (za0 + 2 * za1 + za2) / 2 - (13 * zb1 + 11 * zb2) / 16;
         zc0 = (zb0 + 2 * zb1 + zb2) / 2 - (18 * zc1 + 11 * zc2) / 16;
@@ -1467,7 +1474,7 @@ inline int16_t filt_var(int16_t za0) {
     return zc0;
   } else {
     // 2nd Order (SR=4465Hz) IIR in Direct Form for CW filters
-    switch (filt_n) {
+    switch (filt_bw) {
       case 4: // 600Hz+-250Hz
         zb0 = (0 * za0 + 1 * za1 + 0 * za2) + (114L * zb1 - 57L * zb2) / 64;
         zc0 = (zb0 - 2 * zb1 + zb2) / 1 + (95L * zc1 - 52L * zc2) / 64;
@@ -1504,7 +1511,7 @@ inline int16_t filt_var(int16_t za0) {
 #define __UA 256
 #define __atan2(z)  (__UA/8  + __UA/22) * z
 
-static uint32_t absavg256 = 0;
+uint32_t absavg256 = 0;
 uint32_t _absavg256 = 0;
 uint32_t max_absavg256 = 0;
 int16_t i, q;
@@ -1561,7 +1568,7 @@ inline int16_t slow_dsp(int16_t i_ac2, int16_t q_ac2) {
   ac  = acm;
   // zero-beat auto-tune sampling
   if (autotune_active) autotune_sample(acx);
-  if (filt_n) ac = filt_var(acx);
+  if (filt_bw) ac = filt_var(acx);
   // S-Meter level feed point
   static uint8_t absavg256cnt;
   if (!(absavg256cnt--)) {
@@ -1576,7 +1583,7 @@ inline int16_t slow_dsp(int16_t i_ac2, int16_t q_ac2) {
   #define SLOW_AGC 2
   switch (agc) {
     case FAST_AGC: ac = process_agc_fast(ac); break;
-    case SLOW_AGC: ac = process_agc(ac); break;
+    case SLOW_AGC: ac = process_agc_slow(ac); break;
     default: break;
   }
   // CW decoder feed point
@@ -1710,7 +1717,7 @@ void sdr_rx_07() {
   q_s1za1 = q_s1za0;
 }
 
-static int16_t ozi1, ozi2;
+int16_t ozi1, ozi2;
 
 inline int16_t sdr_rx_common_q() {
   ADMUX = admux[0];
@@ -1741,9 +1748,6 @@ inline int16_t sdr_rx_common_i() {
 // Timer2 COMPA interrupt
 ISR(TIMER2_COMPA_vect) {
   func_ptr();
-#ifdef DEBUG
-  numSamples++;
-#endif // DEBUG
 }
 
 uint8_t log2(uint16_t x) {
@@ -1752,26 +1756,17 @@ uint8_t log2(uint16_t x) {
   return y;
 }
 
-#pragma GCC pop_options // end of DSP section
+#pragma GCC pop_options   // end of DSP section
 
-void adc_start(uint8_t adcpin, bool ref1v1, uint32_t fs) {
-  DIDR0 |= (1 << adcpin);   // disable digital input
-  ADCSRA = 0;               // clear ADCSRA register
-  ADCSRB = 0;               // clear ADCSRB register
-  ADMUX = 0;                // clear ADMUX register
-  ADMUX |= (adcpin & 0x0f); // set analog input pin
-  ADMUX |= ((ref1v1) ? (1 << REFS1) : 0) | (1 << REFS0);
-  ADCSRA |= ((uint8_t)log2((uint8_t)(F_CPU / 13 / fs))) & 0x07;
-  ADCSRA |= (1 << ADEN); // enable ADC
-#ifdef ADC_NR
-  set_sleep_mode(SLEEP_MODE_IDLE);
-  sleep_enable();
-#endif
+// start the ADC
+void adc_start(uint8_t adcpin, bool ref1v1) {
+  ADMUX   = (adcpin & 0x0f); // set analog input pin
+  ADMUX  |= ((ref1v1) ? (1 << REFS1) : 0) | (1 << REFS0);
 }
 
 // performs classical analogRead with default Arduino
 // sample-rate and analog reference setting; restores previous settings
-uint16_t analogSafeRead(uint8_t pin, uint8_t ref1v1=false) {
+uint16_t analogSafeRead(uint8_t pin, uint8_t ref1v1=0) {
   noInterrupts();
   // wait until ADC conversion is complete
   for (; !(ADCSRA & (1 << ADIF)););
@@ -1793,7 +1788,7 @@ uint16_t analogSampleMic() {
   uint16_t adc;
   noInterrupts();
   // hack: faster conversion rate necessary for VOX
-  ADCSRA = (1<<ADEN) | (((uint8_t)log2((uint8_t)(F_CPU/13/(192307/1)))) & 0x07);
+  ADCSRA = (1<<ADEN) | (((uint8_t)log2((uint8_t)(F_CLK/13/(192307/1)))) & 0x07);
   if (vox_thresh >= 32)
     fastdigitalWrite(RX, LOW); // disable RF input
   uint8_t oldmux = ADMUX;
@@ -1820,7 +1815,7 @@ void timer1_start(uint32_t fs) {
   TCCR1B |= (1 << CS10) | (1 << WGM13) |
             (1 << WGM12);
   ICR1H = 0x00;
-  ICR1L = min(255, F_CPU / fs);
+  ICR1L = min(255, F_CLK / fs);
   OCR1AH = 0x00;
   OCR1AL = 0x00; // OC1A (SIDETONE)
   OCR1BH = 0x00;
@@ -1836,7 +1831,7 @@ void timer2_start(uint32_t fs) {
   TCCR2A |= (1 << WGM21);  // WGM21: Mode 2
   TCCR2B |= (1 << CS22);   // 64 prescaler
   TIMSK2 |= (1 << OCIE2A); // enable timer compare
-  OCR2A   = ((F_CPU / 64) / fs) - 1;
+  OCR2A   = ((F_CLK / 64) / fs) - 1;
 }
 
 #define FONT_LOGO  '\x01'
@@ -1851,20 +1846,6 @@ const byte fonts[N_FONTS][8] PROGMEM = {
   {0x1C, 0x12, 0x1C, 0x12, 0x1C, 0x00, 0x00, 0x00},
   {0x0C, 0x12, 0x1E, 0x1E, 0x1E, 0x00, 0x00, 0x00}
 };
-
-#define VFOA  0
-#define VFOB  1
-
-bool change = true;
-int32_t  vfo_freq = INIT_FREQ;
-int32_t  vfo[] = {INIT_FREQ, INIT_FREQ};
-uint8_t  vfomode[] = {CW, CW};
-uint8_t  vfosel = VFOA;
-uint8_t  semi_qsk = 0;
-int32_t  rit = 0;
-int8_t   xit_offset = 0;
-uint8_t  smode = 1;
-uint16_t smeter_cnt = 0;
 
 // simplified s-meter
 void smeter() {
@@ -1995,7 +1976,7 @@ void autotune_finish() {
     int16_t freq_error = (target_zxx - avg_zxx) * 15;
     // adjust VFO frequency toward zero-beat
     vfo_freq += freq_error;
-    change = true;
+    vfo_refresh = true;
     band_check();
     // update VFO frequency
     si5351.freq(vfo_freq + cw_offset, rx_ph_q, 0);
@@ -2009,14 +1990,12 @@ void autotune_finish() {
     if (freq_error > 0) autotune_print("++");
     else if (freq_error < 0) autotune_print("--");
     else autotune_print("OK");
-    delay(ONE_SECOND);
-    wdt_reset();
+    wait_ms(ONE_SECOND);
   } else {
     autotune_restart = true;
     return;
   }
   // let the user read the results
-  wdt_reset();
   show_banner();
 }
 
@@ -2027,6 +2006,7 @@ void autotune_finish() {
 // for preset sub-menu
 uint32_t get_preset(uint8_t i) {
   uint32_t eeval = eeprom_read_dword((const uint32_t *)(PRESET_EEPROM + 4 * i));
+  if (eeval == 0xFFFFFFFFUL || eeval == 0x00000000UL) return 0;
   uint32_t emode = eeval >> 24;
   uint32_t efreq = eeval & 0xFFFFFFUL;
   uint8_t  oob = 0;
@@ -2104,7 +2084,7 @@ void submenu_enter(uint8_t type) {
 void submenu_exit() {
   submenu_type = NOT_SUBMENU;
   show_banner();
-  change = true;
+  vfo_refresh = true;
 }
 
 bool editing_cwmsg() {
@@ -2112,8 +2092,8 @@ bool editing_cwmsg() {
 }
 
 // return from CW-message string edit
-// if save==true writes EEPROM; if save==false the edit is discarded
 void return_to_picker(bool save) {
+  // if save==true writes EEPROM; else the edit is discarded
   if (menu >= CWMSG1 && menu <= CWMSG6) {
     uint8_t idx = menu - CWMSG1;
     if (save) {
@@ -2126,6 +2106,7 @@ void return_to_picker(bool save) {
     picker_sel = idx;
     menu = CWMSGS;
     menumode = NOT_IN_MENU;
+    prev_menumode = NOT_IN_MENU;
     submenu_type = SUBMENU_CWMSG;
     submenu_draw();
   }
@@ -2138,9 +2119,7 @@ void preset_store() {
   lcd.print(F("Saved to "));
   lcd.print(picker_sel + 1);
   lcd_blanks(5);
-  wdt_reset();
-  delay(800);
-  wdt_reset();
+  wait_ms(800);
   submenu_draw();
 }
 
@@ -2157,10 +2136,10 @@ void picker_apply_preset() {
   if (mode != CW) stepsize = STEP_1k;
   else stepsize = STEP_500;
   if (mode == CW) {
-    filt_n = 4;
+    filt_bw = _500HZ;
     nr = OFF;
   } else {
-    filt_n = 0;
+    filt_bw = FULL;
   }
   si5351.iqmsa = 0; // enforce PLL reset
   submenu_exit();
@@ -2187,6 +2166,8 @@ bool picker_handle_event(uint8_t event) {
       picker_apply_preset();
     } else if (event == (BR | SC)) {
       preset_store();
+      while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+      wait_ms(DEBOUNCE);
     }
     break;
 
@@ -2203,6 +2184,8 @@ bool picker_handle_event(uint8_t event) {
       lcd.setCursor((0 % 8) + 1, 1);
       lcd.cursor();
     } else if (event == (BR | SC)) {
+      while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+      wait_ms(DEBOUNCE);
       cw_msg_id = picker_sel;
       cw_tx_msg(cw_msg[picker_sel]);
     }
@@ -2229,12 +2212,12 @@ void picker_encoder(int8_t delta) {
 void start_rx() {
   _init = 1;
   func_ptr = sdr_rx_00; // enable RX DSP/SDR
-  adc_start(2, true, F_ADC_CONV * 4);
+  adc_start(2, true);
   admux[2] = ADMUX;
   bool use_1v1_ref = !(att & 0x01);
-  adc_start(0, use_1v1_ref, F_ADC_CONV);
+  adc_start(0, use_1v1_ref);
   admux[0] = ADMUX;
-  adc_start(1, use_1v1_ref, F_ADC_CONV);
+  adc_start(1, use_1v1_ref);
   admux[1] = ADMUX;
   timer1_start(F_SAMP_PWM);
   timer2_start(F_SAMP_RX);
@@ -2252,14 +2235,12 @@ void show_banner() {
 }
 
 // show factory reset message
-void show_reset(uint8_t x) {
+void show_reset(char ch, uint16_t x) {
   lcd.setCursor(0,1);
   lcd.print(F("FACTORY RESET "));
-  if (x) lcd.print('?');
-  else lcd.print('!');
+  lcd.print(ch);
   lcd_blanks(5);
-  delay(500);
-  wdt_reset();
+  wait_ms(x);
 }
 
 // show rx status
@@ -2360,7 +2341,7 @@ uint8_t  keyer_swap  = NO_SWAP;
 // Set RX or TX mode, with RIT support and CW offset
 void switch_rxtx(uint8_t tx_enable) {
   TIMSK2 &= ~(1 << OCIE2A); // disable timer compare interrupt
-  delayMicroseconds(20); // wait until potential RX interrupt is finalized
+  wait_us(20); // wait until potential RX interrupt is finalized
   noInterrupts();
   tx_gate = tx_enable;
   if (rit) show_vfo(vfo_freq);
@@ -2375,7 +2356,7 @@ void switch_rxtx(uint8_t tx_enable) {
   } else {
     // RX
     if ((mode == CW) && (!(semi_qsk_timeout))) {
-      semi_qsk_timeout = millis() + ditTime * 8;
+      semi_qsk_timeout = msTime() + ditTime * 8;
       if (semi_qsk)
         func_ptr = dummy;
       else
@@ -2424,7 +2405,7 @@ void switch_rxtx(uint8_t tx_enable) {
     if (OCR1BL != 0) {
       for (uint16_t i = 0; i != 31; i++) {
         OCR1BL = lut[pgm_read_byte_near(ramp + i)];
-        delayMicroseconds(60);
+        wait_us(60);
       }
     }
 #endif // KEY_CLICK
@@ -2444,18 +2425,17 @@ void switch_rxtx(uint8_t tx_enable) {
     si5351.SendPLLRegisterBulk(); // restore original PLL RX frequency
     if (!sending_cw_msg) show_rx_status();
   }
-  OCR2A = ((F_CPU / 64) / ((tx_enable) ? F_SAMP_TX : F_SAMP_RX)) - 1;
+  OCR2A = ((F_CLK / 64) / ((tx_enable) ? F_SAMP_TX : F_SAMP_RX)) - 1;
   TIMSK2 |= (1 << OCIE2A); // enable timer compare interrupt TIMER2_COMPA_vect
 }
 
-static char cw_scroll_buf[17] = "                ";
+char cw_scroll_buf[17] = "                ";
 
 // Transmit a CW character
 uint8_t cw_tx(char ch) {
   char mch;
   for (uint8_t j = 0; (mch = pgm_read_byte_near(m2c + j)); j++) {
     if (mch == ch) {
-      wdt_reset();
       // shift characters left in the scroll buffer
       for (uint8_t i = 0; i < 15; i++) {
         cw_scroll_buf[i] = cw_scroll_buf[i + 1];
@@ -2471,7 +2451,7 @@ uint8_t cw_tx(char ch) {
       for (; !(j & k); k >>= 1);
       k >>= 1; // shift start of cw code to MSB
       if (k == 0) {
-        delay(ditTime * 4); // space -> add word space
+        wait_ms(ditTime * 4); // space -> add word space
       } else {
         for (; k; k >>= 1) {
           switch_rxtx(1);    // key-on tx
@@ -2511,8 +2491,7 @@ uint8_t cw_tx_str(char *msg) {
     }
   }
   sending_cw_msg = false;
-  wdt_reset();
-  delay(ONE_SECOND);
+  wait_ms(ONE_SECOND);
   if (submenu_type == SUBMENU_CWMSG && !cw_repeating_tx) {
     submenu_draw();
   }
@@ -2547,7 +2526,7 @@ void cw_tx_msg(char *msg) {
   // only reschedule if CQ message and not interrupted
   if (!interrupted && cw_msg_interval &&
     (cw_msg[cw_msg_id][0] == 'C') && (cw_msg[cw_msg_id][1] == 'Q')) {
-    cw_msg_event = millis() + (1000UL * cw_msg_interval);
+    cw_msg_event = msTime() + (1000UL * cw_msg_interval);
     if (smart_cq_enabled) {
       smart_cq_start_listen();
     } else {
@@ -2576,14 +2555,12 @@ void process_encoder_tuning_step(int8_t steps) {
     vfo_freq += steps * stepval;
     vfo_freq = max(FREQ_LIMIT_LOW, min(FREQ_LIMIT_HIGH, vfo_freq));
   }
-  change = true;
+  vfo_refresh = true;
 }
 
 #define pgm_cache_item(addr, sz)                                               \
   byte _item[sz];                                                              \
   memcpy_P(_item, addr, sz); // copy array item from PROGMEM to SRAM
-
-#define EEPROM_OFFSET  0x010
 
 uint16_t eeprom_version;
 uint16_t eeprom_addr;
@@ -2711,6 +2688,7 @@ void paramAction(uint8_t action, char *value, uint8_t menuid,
 }
 
 int8_t paramAction(uint8_t action, uint8_t id) {
+  #define EEPROM_OFFSET  0x010
   if ((action == SAVE) || (action == LOAD)) {
     if (id == ALL) {
       eeprom_addr = EEPROM_OFFSET;
@@ -2744,7 +2722,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     paramAction(action, mode, 0x12, F("MODE"), mode_label, 0, 3, false);
     break;
   case FILTER:
-    paramAction(action, filt_n, 0x13, F("FILTER BW"), filt_label, 0, 7, false);
+    paramAction(action, filt_bw, 0x13, F("FILTER BW"), filt_label, 0, 7, false);
     break;
   case RIT:
     paramAction(action, rit, 0x14, F("RIT"), offon_label, 0, 1, false);
@@ -2954,29 +2932,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     break;
   }
 
-#ifdef CAL_IQ
-  case CALIB:
-#endif // CAL_IQ
-
-#ifdef DEBUG
-  case SR:
-    paramAction(action, sr, 0x91, F("SAMPLE RATE"), NULL, INT32_MIN, INT32_MAX, false);
-    break;
-  case CPULOAD:
-    paramAction(action, cpu_load, 0x92, F("CPU LOAD %"), NULL, INT32_MIN, INT32_MAX, false);
-    break;
-  case PARAM_A:
-    paramAction(action, param_a, 0x93, F("PARAM A"), NULL, 0, UINT16_MAX, false);
-    break;
-  case PARAM_B:
-    paramAction(action, param_b, 0x94, F("PARAM B"), NULL, INT16_MIN, INT16_MAX, false);
-    break;
-  case PARAM_C:
-    paramAction(action, param_c, 0x95, F("PARAM C"), NULL, INT16_MIN, INT16_MAX,  false);
-    break;
-#endif // DEBUG
-
-  // Invisible parameters
+  // invisible parameters
   case FREQA:
     paramAction(action, vfo[VFOA], 0, NULL, NULL, 0, 0, false);
     break;
@@ -2990,6 +2946,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     paramAction(action, vfomode[VFOB], 0, NULL, NULL, 0, 0, false);
     break;
 
+  // multi-byte parameters
   case MODE_FILT:
     actionCommon(action, mode_filt, sizeof(mode_filt));
     break;
@@ -3005,7 +2962,7 @@ int8_t paramAction(uint8_t action, uint8_t id) {
     menumode = NOT_IN_MENU;
     in_settings = false;
     show_banner();
-    change = true;
+    vfo_refresh = true;
     break;
 
   default:
@@ -3035,10 +2992,18 @@ void init_pins() {
   fastpinMode(ROT_B, INPUT_PULLUP);
   fastpinMode(BUTTONS, INPUT);
   fastpinMode(DIT, INPUT_PULLUP);
-  fastpinMode(DAH, INPUT);
+  fastpinMode(DAH, INPUT_PULLUP);
   fastpinMode(AUDIO1, INPUT);
   fastpinMode(AUDIO2, INPUT);
   fastpinMode(PD3, OUTPUT);
+}
+
+// initialize timer 0
+void init_timer0() {
+  TCCR0A = 0x02;          // CTC mode
+  OCR0A  = 0x4d;          // 1 ms count value
+  TCCR0B = 0x04;          // clk/256 prescaler
+  TIMSK0 = 0x02;          // interrupt on
 }
 
 // initialize the encoder state machine
@@ -3059,26 +3024,18 @@ void init_lcd() {
   }
 }
 
-#if defined(DIAG) || defined(DEBUG)
-void fatal(const __FlashStringHelper *msg, int value = 0, char unit = '\0') {
-  lcd.setCursor(0,1);
-  lcd.print('!');
-  lcd.print('!');
-  lcd.print(msg);
-  if (unit != '\0') {
-    lcd.print('=');
-    lcd.print(value);
-    lcd.print(unit);
-  }
-  lcd_blanks(10);
-  delay(1500);
-  wdt_reset();
+// initialize the ADC
+void init_adc() {
+  ADCSRB = 0;                // clear ADCSRB register
+  ADMUX = (1 << REFS0);      // 5V reference voltage
+  ADCSRA  = 0x04;            // F_ADC_CONV=192307/2
+  ADCSRA |= (1 << ADEN);     // enable ADC
+  DIDR0 = 0x07;              // disable digital inputs
 }
-#endif // DIAG || DEBUG
 
 // refresh LUT based on pwm_min, pwm_max
 void build_lut() {
-  for (uint16_t i = 0; i != 256; i++) // refresh LUT based on pwm_min, pwm_max
+  for (uint16_t i = 0; i != 256; i++)
     lut[i] = (i * (pwm_max - pwm_min)) / 255 + pwm_min;
 }
 
@@ -3092,6 +3049,16 @@ void band_check() {
     vfo_freq = FREQ_LIMIT_HIGH;
     vfo[vfosel] = vfo_freq;
   }
+}
+
+// check vfo settings at power-up
+void vfo_check() {
+  uint8_t tmp;
+  for (uint8_t i=0; i<2; i++) {
+    tmp = vfomode[i];
+    if ((tmp>CW)||(tmp==DIG)) vfomode[i] = CW;
+  }
+  mode = vfomode[vfosel];
 }
 
 // Iambic Morse Code Keyer Sketch, Contribution by Uli, DL2DBG (c) 2009 Steven
@@ -3206,21 +3173,21 @@ void iambic_keyer() {
       case KEYED_PREP:
         key_state = HIGH;
         switch_rxtx(key_state);
-        key_start = millis();
+        key_start = msTime();
         keyerControl &= ~(DIT_L + DAH_L);
         keyerState = KEYED;
         break;
       case KEYED:
-        if ((millis() - key_start) >= ktimer) {
+        if ((msTime() - key_start) >= ktimer) {
           key_state = LOW;
           switch_rxtx(key_state);
           ktimer = ditTime;
-          key_start = millis();
+          key_start = msTime();
           keyerState = INTER_ELEMENT;
         }
         break;
       case INTER_ELEMENT:
-        if ((millis() - key_start) >= ktimer) {
+        if ((msTime() - key_start) >= ktimer) {
           keyerControl &= ~(DIT_L + DAH_L + DIT_PROC);
           if (bug_dit_pressed()) {
             keyerControl |= DIT_L | DIT_PROC;
@@ -3276,16 +3243,16 @@ void iambic_keyer() {
   case KEYED_PREP: // Assert key down, start timing
     key_state = HIGH;
     switch_rxtx(key_state);
-    key_start = millis();             // start of key-down interval
+    key_start = msTime();             // start of key-down interval
     keyerControl &= ~(DIT_L + DAH_L); // clear both paddle latch bits
     keyerState = KEYED;               // next state
     break;
   case KEYED: // Wait for timer to expire
-    if ((millis() - key_start) >= ktimer) { // are we at end of key down ?
+    if ((msTime() - key_start) >= ktimer) { // are we at end of key down ?
       key_state = LOW;
       switch_rxtx(key_state);
       ktimer = ditTime;            // inter-element duration
-      key_start = millis();        // start of inter-element interval
+      key_start = msTime();        // start of inter-element interval
       keyerState = INTER_ELEMENT;  // next state
     } else if (keyerControl & IAMBICB) {
       update_PaddleLatch(); // early paddle latch in Iambic B mode
@@ -3294,7 +3261,7 @@ void iambic_keyer() {
   case INTER_ELEMENT:
     // Insert time between dits/dahs
     update_PaddleLatch();                       // latch paddle state
-    if ((millis() - key_start) >= ktimer) {     // are we at end of inter-space ?
+    if ((msTime() - key_start) >= ktimer) {     // are we at end of inter-space ?
       if (keyer_mode == ULTIMATIC) {
         // Ultimatic: return to IDLE so the same element can repeat if still held
         keyerControl &= ~(DIT_L + DAH_L + DIT_PROC);
@@ -3313,159 +3280,91 @@ void iambic_keyer() {
   }
 }
 
-void setup() {
+// handle the BR click exit cases
+void brsc_exit() {
+  if (!menumode) {
+    uint8_t prev_mode = mode;
+    mode++;
+    if (mode > CW) mode = DIG;
+    mode_change(prev_mode, mode);
+    if (mode == CW) nr = OFF;
+    mode_step[prev_mode == CW] = stepsize;
+    stepsize = mode_step[mode == CW];
+    mode_filt[prev_mode == CW] = filt_bw;
+    filt_bw = mode_filt[mode == CW];
+    vfomode[vfosel] = mode;
+    paramAction(SAVE, (vfosel) ? MODEB : MODEA); // save vfoa/b
+    paramAction(SAVE, MODE);
+    paramAction(SAVE, FILTER);
+    si5351.iqmsa = 0; // enforce PLL reset
+    if (mode < CW) show_banner();
+    vfo_refresh = true;
+  } else if (menumode == SELECT_MENU) {
+    if (in_settings) {
+      // Right-click while browsing Settings
+      // returns to Main menu at 1.11 Settings
+      in_settings = false;
+      menu = SETTINGS;
+    } else {
+      menumode = NOT_IN_MENU;
+    }
+  } else if (menumode >= SELECT_VALUE) {
+    // Right-click while editing a value saves
+    // and returns to the current menu list
+    menumode = SELECT_MENU;
+    vfo_refresh = true;
+    paramAction(SAVE, menu);
+  }
+}
+
+// main code starts here
+int main() {
+  // setup
+  uint8_t reset_pressed = 0;
   init_pins();
+  init_timer0();
   init_encoder();
   init_lcd();
+  init_adc();
   si5351.powerDown();
-  MCUSR = 0;
-  wdt_enable(WDTO_4S);  // enable watchdog
-  ADMUX = (1 << REFS0); // reference voltage AREF (5V)
-  delay(10);
-  txdrive = 4;
-
-#ifdef DEBUG
-  uint32_t t0, t1;
-  // Benchmark dsp_tx() ISR
-  func_ptr = dsp_tx;
-  t0 = micros();
-  TIMER2_COMPA_vect();
-  t1 = micros();
-  uint16_t load_tx = (float)(t1 - t0) * (float)F_SAMP_TX * 100.0 / 1000000.0 *
-                 16000000.0 / (float)F_CPU;
-  func_ptr = sdr_rx_00;
-  uint16_t load_rx[8];
-  uint16_t load_rx_avg = 0;
-  uint16_t i;
-  for (i = 0; i != 8; i++) {
-    t0 = micros();
-    TIMER2_COMPA_vect();
-    t1 = micros();
-    load_rx[i] = (float)(t1 - t0) * (float)F_SAMP_RX * 100.0 / 1000000.0 *
-                 16000000.0 / (float)F_CPU;
-    load_rx_avg += load_rx[i];
-  }
-  load_rx_avg /= 8;
-
-  // Measure CPU loads
-  if (!(load_tx <= 100)) {
-    fatal(F("CPU_tx"), load_tx, '%');
-  }
-  if (!(load_rx_avg <= 100)) {
-    fatal(F("CPU_rx"), load_rx_avg, '%');
-  }
-#endif // DEBUG
-
-#ifdef DIAG
-  // Measure VDD (+5V); should be ~5V
-  si5351.SendRegister(SI_CLK_OE, TX0RX0); // Mute QSD
-  fastdigitalWrite(PWM_OUT, LOW);
-  fastdigitalWrite(RX, LOW); // mute RX
-  delay(100);                // settle
-  float vdd = 2.0 * (float)analogRead(AUDIO2) * 5.0 / 1024.0;
-  fastdigitalWrite(RX, HIGH);
-  if (!(vdd > 4.8 && vdd < 5.2)) {
-    fatal(F("V5.0"), vdd, 'V');
-  }
-  // Measure VEE (+3.3V); should be ~3.3V
-  float vee = (float)analogRead(SCL) * 5.0 / 1024.0;
-  if (!(vee > 3.2 && vee < 3.8)) {
-    fatal(F("V3.3"), vee, 'V');
-  }
-  // Measure AVCC via AREF and using internal 1.1V reference fed to ADC; should
-  // be ~5V
-  analogRead(6);    // setup almost proper ADC readout
-  bitSet(ADMUX, 3); // Switch to channel 14 (Vbg=1.1V)
-  delay(1);         // delay improves accuracy
-  bitSet(ADCSRA, ADSC);
-  for (; bit_is_set(ADCSRA, ADSC);)
-    ;
-  float avcc = 1.1 * 1023.0 / ADC;
-  if (!(avcc > 4.6 && avcc < 5.2)) {
-    fatal(F("Vavcc"), avcc, 'V');
-  }
-  // Measure DVM bias; should be ~VAREF/2
-  PORTD |= 1 << 1;
-  DDRD |= 1 << 1; // keep PD1 HIGH so that in case diode is installed to PC2
-                  // it is kept blocked (otherwise ADC2 input is pulled down!)
-  delay(10);
-  float dvm = (float)analogRead(DVM) * 5.0 / 1024.0;
-  if (!(dvm > 1.8 && dvm < 3.2)) {
-    fatal(F("Vadc2"), dvm, 'V');
-  }
-  // Measure AUDIO1, AUDIO2 bias; should be ~VAREF/2
-  float audio1 = (float)analogRead(AUDIO1) * 5.0 / 1024.0;
-  if (!(audio1 > 1.8 && audio1 < 3.2)) {
-    fatal(F("Vadc0"), audio1, 'V');
-  }
-  float audio2 = (float)analogRead(AUDIO2) * 5.0 / 1024.0;
-  if (!(audio2 > 1.8 && audio2 < 3.2)) {
-    fatal(F("Vadc1"), audio2, 'V');
-  }
-  // Measure I2C Bus speed for Bulk Transfers
-  wdt_reset();
-  t0 = micros();
-  for (uint16_t i = 0; i != 1000; i++)
-    si5351.SendPLLRegisterBulk();
-  t1 = micros();
-  uint32_t speed = (1000000 * 8 * 7) / (t1 - t0); // speed in kbit/s
-  if (false) {
-    fatal(F("i2cspeed"), speed, 'k');
-  }
-  // Measure I2C Bit-Error Rate (BER); should be error free for a thousand
-  // random bulk PLLB writes
-  si5351.freq(vfo_freq, 0, 90);
-  wdt_reset();
-  uint16_t i2c_error = 0; // number of I2C byte transfer errors
-  for (uint16_t i = 0; i != 1000; i++) {
-    si5351.freq_calc_fast(i);
-    si5351.SendPLLRegisterBulk();
-    #define SI_SYNTH_PLL_A 26
-    for (uint8_t j=4; j<8; j++)
-      if (si5351.RecvRegister(SI_SYNTH_PLL_A + j) != si5351.pll_regs[j])
-        i2c_error++;
-  }
-  wdt_reset();
-  if (i2c_error) {
-    fatal(F("BER_i2c"), i2c_error, ' ');
-  }
-#endif // DIAG
-
-  uint8_t reset_pressed = 0;
-
+  wait_ms(DEBOUNCE);
+  txdrive = INIT_TXDRIVE;
   // check for menu pressed during powerup
   if (BUTTON_PRESSED) {
-    show_reset(1);
-    // for factory reset .. any button must be pressed and held
-    if (delayWithKeySense(TWO_SECONDS)) reset_pressed = 0;
-    else reset_pressed = 1;
+    // any button must be pressed and held
+    show_reset('?', ONE_SECOND);
+    if (BUTTON_PRESSED) {
+      reset_pressed = 1;
+      show_reset('!', 10);
+      while (BUTTON_PRESSED) wait_us(100);
+    } else {
+      reset_pressed = 0;
+    }
   }
   // reset to factory defaults
   paramAction(LOAD, FW_VER);
   if ((eeprom_version != EEPROM_VERSION) || reset_pressed) {
+    show_reset('!', 500);
     eeprom_version = EEPROM_VERSION;
     paramAction(SAVE, ALL);  // save all parameters
-    show_reset(0);
   } else {
     paramAction(LOAD, ALL);  // load all parameters
   }
   show_banner();
   si5351.iqmsa = 0; // enforce PLL reset
   cw_offset = tones[cw_tone];
-  change = true;
-  vox = 0;          // disable VOX
-  rit = 0;          // disable RIT
+  vfo_refresh = true;
+  vox = OFF;        // disable VOX
+  rit = OFF;        // disable RIT
   vfo_freq = vfo[vfosel];
   band_check();
-  if (vfomode[VFOA] > CW) vfomode[VFOA] = CW;
-  if (vfomode[VFOB] > CW) vfomode[VFOB] = CW;
-  mode = vfomode[vfosel];
+  vfo_check();
   // init the mode-specific parameters
-  filt_n = mode_filt[mode == CW];
+  filt_bw = mode_filt[mode == CW];
   nr = mode_nr[mode == CW];
   stepsize = mode_step[mode == CW];
   build_lut();
-  delay(800);
+  wait_ms(800);
   start_rx();
   keyerState = IDLE;
   switch (keyer_mode) {
@@ -3477,381 +3376,234 @@ void setup() {
   while (DIT_PRESSED || ((mode == CW && keyer_mode) && DAH_PRESSED)) {
     lcd.setCursor(0,1);
     lcd.print(F("CHECK PTT !!"));
-    wdt_reset();
   }
-}
 
-void loop() {
-  static uint8_t event = 0;
-  static uint8_t prev_menumode = NOT_IN_MENU;
-  uint8_t changedMode = 0;
-  int8_t encoder_change = 0;
-  uint8_t offset = 0;
-  if (vox && (mode < CW)) {
-    if (!vox_tx) {
-      if (vox_sample++ == 16) {
-        ssb(((int16_t)(vox_adc / 16) - (512 - AF_BIAS)) >> MIC_ATTEN);
-        vox_sample = 0;
-        vox_adc = 0;
-      } else {
-        vox_adc += analogSampleMic();
-      }
-      if (tx_gate) {
-        vox_tx = 1;
-        switch_rxtx(255);
-      }
-    } else if (!tx_gate) { // VOX activated, no audio detected -> RX
-      switch_rxtx(0);
-      vox_tx = 0;
-      delay(32);
-    }
-  }
-  if (((mode == CW) && cwdec && (!tx_gate && !semi_qsk_timeout)) ||
-      ((submenu_type == SUBMENU_CWMSG) && cwdec && (!tx_gate)))
-    cw_decode();
-  if (!menumode && !submenu_type) {
-    if (cw_event) {
-      if (smode) offset=3; else offset=0;
-      lcd.noCursor();
-      cw_event = false;
-      lcd.setCursor(0,0);
-      lcd.print(cwbuf + offset);
-      stepsize_showcursor();
-    } else if ((!semi_qsk_timeout) && (!vox_tx))
-      smeter();
-  }
-  if (mode == CW && keyer_mode) {
-    iambic_keyer();  // call the iambic keyer
-  } else {
-    uint8_t pin = ((mode == CW) && (keyer_swap)) ? DAH : DIT;
-    if (!vox_tx) {
-      bool key_pressed = (pin == DIT) ? DIT_PRESSED : DAH_PRESSED;
-      if (key_pressed) {    // PTT/DIT keys transmitter
-        cw_msg_event = 0;   // clear cw message event
-        smart_cq_stop();    // exit smart CQ
-        switch_rxtx(1);     // switch to TX mode
-        do {
-          delay((mode == CW) ? 10 : 100);
-          if (BUTTON_PRESSED) break;
-          key_pressed = (pin == DIT) ? DIT_PRESSED : DAH_PRESSED;
-        } while (key_pressed); // until released
+  // main loop
+  while (true) {
+    static uint8_t event = 0;
+    int8_t encoder_change = 0;
+    uint8_t offset = 0;
+    if (vox && (mode < CW)) {
+      if (!vox_tx) {
+        if (vox_sample++ == 16) {
+          ssb(((int16_t)(vox_adc / 16) - (512 - AF_BIAS)) >> MIC_ATTEN);
+          vox_sample = 0;
+          vox_adc = 0;
+        } else {
+          vox_adc += analogSampleMic();
+        }
+        if (tx_gate) {
+          vox_tx = 1;
+          switch_rxtx(255);
+        }
+      } else if (!tx_gate) { // VOX activated, no audio detected -> RX
         switch_rxtx(0);
+        vox_tx = 0;
+        wait_ms(32);
       }
     }
-  }
-  smart_cq_check();
-  if ((semi_qsk_timeout) && ((int32_t)(millis() - semi_qsk_timeout) >= 0)) {
-    switch_rxtx(0); // delayed QSK RX
-  }
-  // button-left, button-right, button-encoder
-  // single-click, double-click, push-long, push-and-turn
-  if (BUTTON_PRESSED) {
-    // Left-/Right-/Rotary-button (while not already pressed)
-    if (!((event & PL) || (event & PLC))) {
-      // if initial press then read buttons
-      uint16_t adcval = analogSafeRead(BUTTONS);
-      event = SC;
-      uint32_t t0 = millis();
-      // wait until released or extra-long-press
-      while (BUTTON_PRESSED) {
-        uint32_t held = millis() - t0;
-        if ((held > LONG_PRESS) && (event != PT)) event = PL;
-        if ((held > XTRA_PRESS) && (event != PT)) {
-          event = PX;
-          lcd.noCursor();
-          break;
-        }
-        wdt_reset();
-      }
-      t0 = millis();  // restart timer for double-click
-      for (; (event != PL) && (event != PX) && ((millis() - t0) < 400);) {
-        if (BUTTON_PRESSED) {
-          event = DC;
-          break;
-        }
-        wdt_reset();
-      }
-      // wait until released or turned while longpress
-      while (BUTTON_PRESSED) {
-        if (encoder_val && ((event == PL) || (event == PX))) {
-          event = PT;
-          break;
-        }
-        wdt_reset();
-      }
-      // determine which button is pressed
-      #define BE_THRESHOLD 999   // 4.88V
-      #define BR_THRESHOLD 890   // 4.34V
-      if (adcval      > BE_THRESHOLD) event |= BE;
-      else if (adcval > BR_THRESHOLD) event |= BR;
-      else event |= BL;
-    } else {        // hack: fast forward handling
-      event = (event & 0xf0) | ((encoder_val) ? PT : PLC);
+    if (((mode == CW) && cwdec && (!tx_gate && !semi_qsk_timeout)) ||
+        ((submenu_type == SUBMENU_CWMSG) && cwdec && (!tx_gate)))
+      cw_decode();
+    if (!menumode && !submenu_type) {
+      if (cw_event) {
+        if (smode) offset=3; else offset=0;
+        lcd.noCursor();
+        cw_event = false;
+        lcd.setCursor(0,0);
+        lcd.print(cwbuf + offset);
+        stepsize_showcursor();
+      } else if ((!semi_qsk_timeout) && (!vox_tx))
+        smeter();
     }
-    if (picker_handle_event(event)) {
-      event = 0; // picker consumed the event
+    if (mode == CW && keyer_mode) {
+      iambic_keyer();  // call the iambic keyer
+    } else {
+      uint8_t pin = ((mode == CW) && (keyer_swap)) ? DAH : DIT;
+      if (!vox_tx) {
+        bool key_pressed = (pin == DIT) ? DIT_PRESSED : DAH_PRESSED;
+        if (key_pressed) {    // PTT/DIT keys transmitter
+          cw_msg_event = 0;   // clear cw message event
+          smart_cq_stop();    // exit smart CQ
+          switch_rxtx(1);     // switch to TX mode
+          do {
+            wait_ms((mode == CW) ? 10 : 100);
+            if (BUTTON_PRESSED) {
+              while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+              wait_ms(DEBOUNCE);
+              break;
+            }
+            key_pressed = (pin == DIT) ? DIT_PRESSED : DAH_PRESSED;
+          } while (key_pressed); // until released
+          switch_rxtx(0);
+        }
+      }
     }
-    switch (event) {
-    case BL | SC:
-      if (editing_cwmsg()) {
-        return_to_picker(false);   // discard changes
-        break;
+    smart_cq_check();
+    if ((semi_qsk_timeout) && ((int32_t)(msTime() - semi_qsk_timeout) >= 0)) {
+      switch_rxtx(0); // delayed QSK RX
+    }
+    // button-left, button-right, button-encoder
+    // single-click, double-click, push-long, push-and-turn
+    if (BUTTON_PRESSED) {
+      // Left-/Right-/Rotary-button (while not already pressed)
+      if (!((event & PL) || (event & PLC))) {
+        // if initial press then read buttons
+        uint16_t adcval = analogSafeRead(BUTTONS);
+        event = SC;
+        bool lock_preview_shown = false;
+        uint32_t t0 = msTime();
+        // wait until released or extra-long-press
+        while (BUTTON_PRESSED) {
+          uint32_t held = msTime() - t0;
+          if (held > LONG_PRESS) event = PL;
+          if (held > XTRA_PRESS) {
+            event = PX;
+            lcd.noCursor();
+            if ((adcval > BE_THRESHOLD) && !lock_preview_shown) {
+              bool next_locked = !vfo_locked;
+              char preview_ch = next_locked
+                  ? FONT_LOCK
+                  : (rit ? ' ' : (vfosel ? FONT_VFOB : FONT_VFOA));
+              lcd.setCursor(0, 1);
+              lcd.print(preview_ch);
+              lock_preview_shown = true;
+            }
+            break;
+          }
+        }
+        t0 = msTime();  // restart timer for double-click
+        for (; (event != PL) && (event != PX) && ((msTime() - t0) < 400);) {
+          if (BUTTON_PRESSED) {
+            event = DC;
+            while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+            wait_ms(DEBOUNCE);
+            break;
+          }
+        }
+        // wait until released or turned while longpress
+        while (BUTTON_PRESSED) {
+          if (encoder_val && ((event == PL) || (event == PX))) {
+            event = PT;
+            break;
+          }
+        }
+        // determine which button is pressed
+        if (adcval      > BE_THRESHOLD) event |= BE;
+        else if (adcval > BR_THRESHOLD) event |= BR;
+        else event |= BL;
+      } else {        // hack: fast forward handling
+        event = (event & 0xf0) | ((encoder_val) ? PT : PLC);
       }
-      if (!menumode) {
-        menumode = SELECT_MENU;
-        in_settings = false;
-        if (menu < MAIN_MENU_START || menu > MAIN_MENU_END)
-          menu = MAIN_MENU_START;
+      if (picker_handle_event(event)) {
+        event = 0; // picker consumed the event
       }
-      else if (menumode == SELECT_MENU) {
-        if (menu == FW_VER) {
+      switch (event) {
+      case BL | SC:
+        if (editing_cwmsg()) {
+          return_to_picker(false);   // discard changes
+          event = 0;
+          break;
+        }
+        if (!menumode) {
           menumode = SELECT_MENU;
-        } else {
-          menumode = SELECT_VALUE;
-        }
-      }
-      else if (menumode >= SELECT_VALUE) {
-        paramAction(SAVE, menu);
-        if (in_settings) {
-          // If we were editing a setting value
-          // pressing Menu saves and goes back to browsing Settings list
-          menumode = SELECT_MENU;
-        } else {
-          menumode = NOT_IN_MENU;
-        }
-      }
-      break;
-    case BL | DC:
-      picker_sel = 0;
-      picker_apply_preset();
-      break;
-    case BL | PL:
-    case BL | PX:
-      while (BUTTON_PRESSED) wdt_reset();
-      switch (favorite) {
-        case 0:
-          // goto CW MESSAGES
           in_settings = false;
-          menu = CWMSGS;
-          menumode = SELECT_VALUE;
-          break;
-        default:
-          // goto SETTINGS
-          in_settings = true;
-          menu = SETTINGS_MENU_START;
-          menumode = SELECT_MENU;
-          break;
-      }
-      prev_menumode = NOT_IN_MENU;
-      change = false;
-      event = 0;
-      paramAction(UPDATE_MENU, menu);
-      break;
-    case BR | SC:
-      if (editing_cwmsg()) {
-        return_to_picker(true);    // save changes
-        break;
-      }
-      // if we are browsing the Settings submenu
-      // pressing Select (BR) exits back to 1.10 SETTINGS
-      if (menumode == SELECT_MENU && in_settings) {
-        in_settings = false;
-        menu = SETTINGS;
-        menumode = SELECT_MENU;
-        paramAction(UPDATE_MENU, menu);
-        break;
-      }
-      changedMode = true;
-      break;
-    case BR | DC:
-      filt_n++;
-      _init = true;
-      if (mode == CW && filt_n > N_FILT)
-        filt_n = 4;
-      if (mode == CW && filt_n == 4)
-        stepsize = STEP_500; // reset stepsize for 500Hz filter
-      if (mode == CW && (filt_n == 5 || filt_n == 6) && stepsize < STEP_100)
-        stepsize = STEP_100; // for CW BW 200, 100      -> step = 100 Hz
-      if (mode == CW && filt_n == 7 && stepsize < STEP_10)
-        stepsize = STEP_10; // for CW BW 50 -> step = 10 Hz
-      if (mode != CW && filt_n > 3)
-        filt_n = 0;
-      encoder_val = 0;
-      paramAction(UPDATE, FILTER);
-      paramAction(SAVE, FILTER);
-      wdt_reset();
-      delay(800);    // shorter so the next double-click is not blocked
-      wdt_reset();
-      change = true; // refresh display
-      event = 0;     // clear so the next click starts clean
-      break;
-    case BR | PL:
-    case BR | PX:
-      rit = !rit;
-      if (rit) stepsize = STEP_10;
-      else {
-        // after RIT comes VFO A/B swap
-        stepsize = mode_step[mode == CW];
-        uint8_t old_mode = mode;
-        vfosel = !vfosel;
-        vfo_freq = vfo[vfosel];
-        mode = vfomode[vfosel];
-        mode_change(old_mode, mode);
-        if (mode != CW)
-          stepsize = STEP_1k;
-        else
-          stepsize = STEP_500;
-        if (mode == CW) {
-          filt_n = 4;
-          nr = OFF;
-        } else
-          filt_n = 0;
-      }
-      change = true;
-      break;
-    case BE | SC:
-      switch (menumode) {
-        case NOT_IN_MENU: stepsize_change(+1);
-          break;
-        case SELECT_MENU:
-          // Pressing encoder while browsing menu enters the selected item
-          if (menu != FW_VER) {
+          if (menu < MAIN_MENU_START || menu > MAIN_MENU_END)
+            menu = MAIN_MENU_START;
+        }
+        else if (menumode == SELECT_MENU) {
+          if (menu == FW_VER) {
+            menumode = SELECT_MENU;
+          } else {
             menumode = SELECT_VALUE;
           }
-          break;
-        case MENU_NEXT:
-          menumode = MENU_NEXT;
-          paramAction(NEXT_CH, menu);
-          break;
-        default: break;
-      }
-      break;
-    case BE | DC:
-      // zero-beat auto-tune on double-click
-      if (!menumode && mode == CW && !(tx_gate || vox_tx || rit))
-        autotune_start();
-      break;
-    case BE | PL:
-      stepsize_change(-1);
-      break;
-    case BE | PX:
-      vfo_locked = !vfo_locked;
-      encoder_val = 0;
-      event = 0;
-      show_vfo(vfo_freq);
-      while (BUTTON_PRESSED) {
-        // wait until released
-        delay(10);
-        wdt_reset();
-      }
-      break;
-    case BE | PT:
-      while (BUTTON_PRESSED) {
-        wdt_reset();
-        if (encoder_val) {
-          paramAction(UPDATE, VOLUME);
         }
-      }
-      change = true; // refresh display
-      break;
-    default:
-      break;
-    }
-  } else event = 0; // no button pressed
-
-  if (changedMode) {
-    changedMode = false;
-    if (!menumode) {
-      uint8_t prev_mode = mode;
-      mode++;
-      if (mode > CW) mode = DIG;
-      mode_change(prev_mode, mode);
-      if (mode == CW) nr = OFF;
-      mode_step[prev_mode == CW] = stepsize;
-      stepsize = mode_step[mode == CW];
-      mode_filt[prev_mode == CW] = filt_n;
-      filt_n = mode_filt[mode == CW];
-      vfomode[vfosel] = mode;
-      paramAction(SAVE, (vfosel) ? MODEB : MODEA); // save vfoa/b changes
-      paramAction(SAVE, MODE);
-      paramAction(SAVE, FILTER);
-      si5351.iqmsa = 0; // enforce PLL reset
-      if (mode < CW) show_banner();
-      change = true;
-    } else {
-      if (menumode == SELECT_MENU) {
-        if (in_settings) {
-          // Right-click while browsing Settings
-          // returns to Main menu at 1.10 Settings
+        else if (menumode >= SELECT_VALUE) {
+          paramAction(SAVE, menu);
+          if (in_settings) {
+            menumode = SELECT_MENU;
+          } else {
+            menumode = NOT_IN_MENU;
+          }
+        }
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        event = 0;
+        break;
+      case BL | DC:
+        picker_sel = 0;
+        picker_apply_preset();
+        event = 0;
+        break;
+      case BL | PL:
+      case BL | PX:
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        switch (favorite) {
+          case 0:
+            // goto CW MESSAGES
+            in_settings = false;
+            menu = CWMSGS;
+            menumode = SELECT_VALUE;
+            break;
+          default:
+            // goto SETTINGS
+            in_settings = true;
+            menu = SETTINGS_MENU_START;
+            menumode = SELECT_MENU;
+            break;
+        }
+        prev_menumode = NOT_IN_MENU;
+        vfo_refresh = false;
+        event = 0;
+        paramAction(UPDATE_MENU, menu);
+        break;
+      case BR | SC:
+        if (editing_cwmsg()) {
+          return_to_picker(true);    // save changes
+        } else if (menumode == SELECT_MENU && in_settings) {
           in_settings = false;
           menu = SETTINGS;
+          menumode = SELECT_MENU;
+          paramAction(UPDATE_MENU, menu);
         } else {
-          menumode = NOT_IN_MENU;
+          brsc_exit();
         }
-      } else if (menumode >= SELECT_VALUE) {
-        // Right-click while editing a value saves
-        // and returns to the current menu list
-        menumode = SELECT_MENU;
-        change = true;
-        paramAction(SAVE, menu);
-      }
-    }
-  }
-  // Show parameter and value
-  if ((menumode) || (prev_menumode != menumode)) {
-    encoder_change = encoder_val;
-    if ((menumode == SELECT_MENU) && encoder_change) {
-      uint8_t min_id = in_settings ? SETTINGS_MENU_START : MAIN_MENU_START;
-      uint8_t max_id = in_settings ? SETTINGS_MENU_END   : MAIN_MENU_END;
-      menu += encoder_val; // Navigate through active menu level
-      if (menu > max_id)
-        menu = min_id;
-      else if (menu < min_id)
-        menu = max_id;
-      menu = paramAction(NEXT_MENU, menu);
-      encoder_val = 0;
-    }
-    if (encoder_change || (prev_menumode != menumode)) {
-      if ((menumode == SELECT_VALUE) && encoder_change && (menu == XIT)) {
-        if (encoder_val < 0) encoder_val = -10;
-        else encoder_val = 10;
-      }
-      uint8_t mode_before_menu = mode;
-      paramAction(UPDATE_MENU, (menumode) ? menu : 0);
-      if (mode_before_menu != mode) {
-        mode_change(mode_before_menu, mode);
-      }
-    }
-    // force display refresh when exiting menu (required for PRESET picker)
-    if ((prev_menumode != NOT_IN_MENU) && (menumode == NOT_IN_MENU)) {
-      in_settings = false;
-      if (mode != CW) show_banner();
-      show_vfo(vfo_freq);
-      stepsize_showcursor();
-    }
-    prev_menumode = menumode;
-    if (menumode == SELECT_VALUE) {
-      if (encoder_change) {
-        lcd.setCursor(0,1);
-        lcd.cursor();
-        if (menu == MODE) {
-          vfomode[vfosel] = mode;
-          paramAction(SAVE, (vfosel) ? MODEB : MODEA);
-          change = true;
-          si5351.iqmsa = 0; // enforce PLL reset
-          if (mode != CW)
-            stepsize = STEP_1k;
-          else
-            stepsize = STEP_500;
-          if (mode == CW) {
-            filt_n = 4;
-            nr = OFF;
-          } else
-            filt_n = 0;
-        }
-
-        if (menu == VFOSEL) {
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        event = 0;
+        break;
+      case BR | DC:
+        filt_bw++;
+        _init = true;
+        if (mode == CW && filt_bw > _50HZ)
+          filt_bw = _500HZ;
+        if (mode == CW && filt_bw == _500HZ)
+          stepsize = STEP_500; // reset stepsize for 500Hz filter
+        if (mode == CW && (filt_bw == _200HZ || filt_bw == _100HZ) && stepsize < STEP_100)
+          stepsize = STEP_100; // for CW BW 200, 100      -> step = 100 Hz
+        if (mode == CW && filt_bw == _50HZ && stepsize < STEP_10)
+          stepsize = STEP_10; // for CW BW 50 -> step = 10 Hz
+        if (mode != CW && filt_bw > _1800HZ)
+          filt_bw = FULL;
+        encoder_val = 0;
+        paramAction(UPDATE, FILTER);
+        paramAction(SAVE, FILTER);
+        wait_ms(800);    // shorter so the next double-click is not blocked
+        vfo_refresh = true;
+        event = 0;     // clear so the next click starts clean
+        break;
+      case BR | PL:
+      case BR | PX:
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        rit = !rit;
+        if (rit) stepsize = STEP_10;
+        else {
+          // after RIT comes VFO A/B swap
+          stepsize = mode_step[mode == CW];
           uint8_t old_mode = mode;
+          vfosel = !vfosel;
           vfo_freq = vfo[vfosel];
           mode = vfomode[vfosel];
           mode_change(old_mode, mode);
@@ -3860,142 +3612,230 @@ void loop() {
           else
             stepsize = STEP_500;
           if (mode == CW) {
-            filt_n = 4;
+            filt_bw = _500HZ;
             nr = OFF;
           } else
-            filt_n = 0;
-          change = true;
+            filt_bw = FULL;
         }
-        if (menu == RIT) {
-          stepsize = (rit) ? STEP_10 : STEP_500;
-          change = true;
+        vfo_refresh = true;
+        break;
+      case BE | SC:
+        switch (menumode) {
+          case NOT_IN_MENU: stepsize_change(+1);
+            break;
+          case SELECT_MENU:
+            if (menu != FW_VER) {
+              menumode = SELECT_VALUE;
+            }
+            break;
+          case MENU_NEXT:
+            menumode = MENU_NEXT;
+            paramAction(NEXT_CH, menu);
+            break;
+          default: break;
         }
-        if (menu == BAND) {
-          band_check();
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        event = 0;
+        break;
+      case BE | DC:
+        // zero-beat auto-tune on double-click
+        if (!menumode && mode == CW && !(tx_gate || vox_tx || rit))
+          autotune_start();
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        event = 0;
+        break;
+      case BE | PL:
+        stepsize_change(-1);
+        while (BUTTON_PRESSED) wait_ms(DEBOUNCE);
+        wait_ms(DEBOUNCE);
+        event = 0;
+        break;
+      case BE | PT:
+        while (BUTTON_PRESSED) {
+          if (encoder_val) paramAction(UPDATE, VOLUME);
         }
-        if (menu == ATT) { // post-handling ATT parameter
-          noInterrupts();
-          adc_start(0, !(att & 0x01), F_ADC_CONV);
-          admux[0] = ADMUX;
-          adc_start(1, !(att & 0x01), F_ADC_CONV);
-          admux[1] = ADMUX;
-          interrupts();
-          fastdigitalWrite(RX, !(att & 0x02));
-          fastpinMode(AUDIO1, (att & 0x04) ? OUTPUT : INPUT);
-          fastpinMode(AUDIO2, (att & 0x04) ? OUTPUT : INPUT);
+        event = 0;
+        vfo_refresh = true; // refresh display
+        break;
+      default:
+        break;
+      }
+    } else event = 0; // no button pressed
+    // Show parameter and value
+    if ((menumode) || (prev_menumode != menumode)) {
+      encoder_change = encoder_val;
+      if ((menumode == SELECT_MENU) && encoder_change) {
+        uint8_t min_id = in_settings ? SETTINGS_MENU_START : MAIN_MENU_START;
+        uint8_t max_id = in_settings ? SETTINGS_MENU_END   : MAIN_MENU_END;
+        menu += encoder_val; // Navigate through active menu level
+        if (menu > max_id)
+          menu = min_id;
+        else if (menu < min_id)
+          menu = max_id;
+        menu = paramAction(NEXT_MENU, menu);
+        encoder_val = 0;
+      }
+      if (encoder_change || (prev_menumode != menumode)) {
+        if ((menumode == SELECT_VALUE) && encoder_change && (menu == XIT)) {
+          if (encoder_val < 0) encoder_val = -10;
+          else encoder_val = 10;
         }
-        if (menu == VFO_XTAL) {
-          change = true;
+        uint8_t mode_before_menu = mode;
+        paramAction(UPDATE_MENU, (menumode) ? menu : 0);
+        if (mode_before_menu != mode) {
+          mode_change(mode_before_menu, mode);
         }
-        if ((menu == PWM_MIN) || (menu == PWM_MAX)) {
-          build_lut();
-        }
-        if (menu == CWTONE) {
-          cw_offset = tones[cw_tone];
-        }
-        if (menu == IQ_ADJ) {
-          change = true;
-        }
+      }
+      // force display refresh when exiting menu (required for PRESET picker)
+      if ((prev_menumode != NOT_IN_MENU) && (menumode == NOT_IN_MENU)) {
+        in_settings = false;
+        if (mode != CW) show_banner();
+        show_vfo(vfo_freq);
+        stepsize_showcursor();
+      }
+      prev_menumode = menumode;
+      if (menumode == SELECT_VALUE) {
+        if (encoder_change) {
+          lcd.setCursor(0,1);
+          lcd.cursor();
+          if (menu == MODE) {
+            vfomode[vfosel] = mode;
+            paramAction(SAVE, (vfosel) ? MODEB : MODEA);
+            vfo_refresh = true;
+            si5351.iqmsa = 0; // enforce PLL reset
+            if (mode != CW)
+              stepsize = STEP_1k;
+            else
+              stepsize = STEP_500;
+            if (mode == CW) {
+              filt_bw = _500HZ;
+              nr = OFF;
+            } else
+              filt_bw = FULL;
+          }
 
-#ifdef CAL_IQ
-        if (menu == CALIB) {
-          menu = 0;
-        }
-#endif // CAL_IQ
-
-        if (menu == KEY_WPM) {
-          loadWPM(keyer_speed);
-        }
-        if (menu == KEY_MODE) {
-          switch (keyer_mode) {
-            case IAMBIC_A: keyerControl = IAMBICA; break;
-            case IAMBIC_B: keyerControl = IAMBICB; break;
-            default:       keyerControl = STRAIGHT; break;
+          if (menu == VFOSEL) {
+            uint8_t old_mode = mode;
+            vfo_freq = vfo[vfosel];
+            mode = vfomode[vfosel];
+            mode_change(old_mode, mode);
+            if (mode != CW)
+              stepsize = STEP_1k;
+            else
+              stepsize = STEP_500;
+            if (mode == CW) {
+              filt_bw = _500HZ;
+              nr = OFF;
+            } else
+              filt_bw = FULL;
+            vfo_refresh = true;
+          }
+          if (menu == RIT) {
+            stepsize = (rit) ? STEP_10 : STEP_500;
+            vfo_refresh = true;
+          }
+          if (menu == BAND) {
+            band_check();
+            vfo_refresh = true;
+          }
+          if (menu == ATT) { // post-handling ATT parameter
+            noInterrupts();
+            adc_start(0, !(att & 0x01));
+            admux[0] = ADMUX;
+            adc_start(1, !(att & 0x01));
+            admux[1] = ADMUX;
+            interrupts();
+            fastdigitalWrite(RX, !(att & 0x02));
+            fastpinMode(AUDIO1, (att & 0x04) ? OUTPUT : INPUT);
+            fastpinMode(AUDIO2, (att & 0x04) ? OUTPUT : INPUT);
+          }
+          if (menu == VFO_XTAL) {
+            vfo_refresh = true;
+          }
+          if ((menu == PWM_MIN) || (menu == PWM_MAX)) {
+            build_lut();
+          }
+          if (menu == CWTONE) {
+            cw_offset = tones[cw_tone];
+          }
+          if (menu == IQ_ADJ) {
+            vfo_refresh = true;
+          }
+          if (menu == KEY_WPM) {
+            loadWPM(keyer_speed);
+          }
+          if (menu == KEY_MODE) {
+            switch (keyer_mode) {
+              case IAMBIC_A: keyerControl = IAMBICA; break;
+              case IAMBIC_B: keyerControl = IAMBICB; break;
+              default:       keyerControl = STRAIGHT; break;
+            }
           }
         }
       }
-
-#ifdef DEBUG
-      if (menu == SR) { // measure sample-rate
-        numSamples = 0;
-        delay(F_MCU * 500UL / 16000000);
-        sr = numSamples * 2;            // samples per second
-        paramAction(UPDATE_MENU, menu); // refresh
-      }
-      if (menu == CPULOAD) { // measure CPU-load
-        uint32_t i = 0;
-        uint32_t prev_time = millis();
-        for (i = 0; i != 300000; i++)
-          wdt_reset();
-        cpu_load = 100 - 132 * 100 / (millis() - prev_time);
-        paramAction(UPDATE_MENU, menu); // refresh
-      }
-      if ((menu == PARAM_A) || (menu == PARAM_B) || (menu == PARAM_C)) {
-        delay(300);
-        paramAction(UPDATE_MENU, menu); // refresh
-      }
-#endif // DEBUG
     }
-  }
-  if (!menumode) {
-    if (submenu_type != NOT_SUBMENU) {
-      if (encoder_val) {
-        picker_encoder(encoder_val);
-        encoder_val = 0;
-      }
-      if (cw_event) {
-        cw_event = false;
-        if (submenu_type != SUBMENU_CWMSG || sending_cw_msg) {
-          lcd.noCursor();
-          lcd.setCursor(0,0);
-          lcd.print(cwbuf); // print the decoder buffer
+    if (!menumode) {
+      if (submenu_type != NOT_SUBMENU) {
+        if (encoder_val) {
+          picker_encoder(encoder_val);
+          encoder_val = 0;
+        }
+        if (cw_event) {
+          cw_event = false;
+          if (submenu_type != SUBMENU_CWMSG || sending_cw_msg) {
+            lcd.noCursor();
+            lcd.setCursor(0,0);
+            lcd.print(cwbuf); // print the decoder buffer
+          }
+        }
+      } else {
+        // hack for reversing rotary-encoder direction
+        if (rotary_swap != rotxxx_swap) rotary_swap = rotxxx_swap;
+        if (encoder_val) {
+          if (!vfo_locked) process_encoder_tuning_step(encoder_val);
+          encoder_val = 0;
         }
       }
-    } else {
-      // hack for reversing rotary-encoder direction
-      if (rotary_swap != rotxxx_swap) rotary_swap = rotxxx_swap;
-      if (encoder_val) {
-        if (!vfo_locked) process_encoder_tuning_step(encoder_val);
-        encoder_val = 0;
+    }
+    if (vfo_refresh && !tx_gate && !vox_tx) {
+      vfo_refresh = false;
+      vfo[vfosel] = vfo_freq;
+      save_event_time = msTime() + 2000;
+      if (!menumode) {
+        show_vfo(vfo_freq);
+        stepsize_showcursor();
+      }
+      if (mode == CW) {
+        si5351.freq(vfo_freq + cw_offset, rx_ph_q, 0);
+      } else if (mode == LSB)
+        si5351.freq(vfo_freq, rx_ph_q, 0); // RX in LSB
+      else
+        si5351.freq(vfo_freq, 0, rx_ph_q); // RX in USB or DIG
+      if (rit) {
+        si5351.freq_calc_fast(rit);
+        si5351.SendPLLRegisterBulk();
       }
     }
-  }
-  if (change && !tx_gate && !vox_tx) {
-    change = false;
-    vfo[vfosel] = vfo_freq;
-    save_event_time = millis() + 2000;
-    if (!menumode) {
-      show_vfo(vfo_freq);
-      stepsize_showcursor();
+    if (save_event_time && ((int32_t)(msTime() - save_event_time) >= 0)) {
+      paramAction(SAVE, (vfosel) ? FREQB : FREQA); // save vfoa/b
+      save_event_time = 0;
     }
-    if (mode == CW) {
-      si5351.freq(vfo_freq + cw_offset, rx_ph_q, 0);
-    } else if (mode == LSB)
-      si5351.freq(vfo_freq, rx_ph_q, 0); // RX in LSB
-    else
-      si5351.freq(vfo_freq, 0, rx_ph_q); // RX in USB or DIG
-    if (rit) {
-      si5351.freq_calc_fast(rit);
-      si5351.SendPLLRegisterBulk();
+    // check for start of next CW repeating beacon
+    if ((mode == CW)&&cw_msg_event&&((int32_t)(msTime()-cw_msg_event)>=0)) {
+      smart_cq_listening = false;
+      smart_cq_edges = 0;
+      cw_repeating_tx = true;
+      cw_tx_msg(cw_msg[cw_msg_id]);
+      cw_repeating_tx = false;
+      submenu_type = NOT_SUBMENU;
     }
+    // check for zero-beat auto-tune
+    if (autotune_state == AT_DONE) autotune_finish();
+    // check for restart of zero-beat auto-tune
+    if (autotune_restart) autotune_start();
   }
-  if (save_event_time && ((int32_t)(millis() - save_event_time) >= 0)) {
-    paramAction(SAVE, (vfosel) ? FREQB : FREQA); // save vfoa/b changes
-    save_event_time = 0;
-  }
-  // check for start of next CW repeating beacon
-  if ((mode == CW)&&cw_msg_event&&((int32_t)(millis()-cw_msg_event)>=0)) {
-    smart_cq_listening = false;
-    smart_cq_edges = 0;
-    cw_repeating_tx = true;
-    cw_tx_msg(cw_msg[cw_msg_id]);
-    cw_repeating_tx = false;
-    submenu_type = NOT_SUBMENU;
-  }
-  // check for zero-beat auto-tune
-  if (autotune_state == AT_DONE) autotune_finish();
-  // check for restart of zero-beat auto-tune
-  if (autotune_restart) autotune_start();
-  wdt_reset();
+  return 0;
 }
 
